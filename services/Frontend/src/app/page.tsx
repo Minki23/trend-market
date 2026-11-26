@@ -45,7 +45,7 @@ interface LogEntry {
 const API_BASE = "/api/backend";
 
 export default function HomePage() {
-  const [stockIdInput, setStockIdInput] = useState<string>("1");
+  const [stockIdInput, setStockIdInput] = useState<string>("");
   const [tickerInput, setTickerInput] = useState<string>("");
   const [tickersList, setTickersList] = useState<string[]>([]);
   const [selectedHorizons, setSelectedHorizons] = useState<number[]>([1, 2]);
@@ -370,6 +370,9 @@ export default function HomePage() {
       if (!resp.ok) return;
       const tickers: string[] = await resp.json();
       setTickersList(tickers.slice(0, 600));
+      if (tickers.length > 0 && !tickerInput && !stockIdInput) {
+        setTickerInput(tickers[0]);
+      }
       addLog(
         "INFO",
         "DBAccessService",

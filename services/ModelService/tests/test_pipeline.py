@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from src.config.settings import load_settings
+from src.data.loader import compute_indicators_from_ohlcv
 from src.data.validation import DataValidationError, DataValidator, sort_stock_data
 from src.dataset.builder import DatasetBuilder, generate_target, get_feature_columns
 from src.dataset.splitter import ChronologicalSplitter
@@ -270,6 +271,22 @@ def test_no_data_leakage_from_future_rows() -> None:
         rtol=1e-12,
         atol=1e-12,
     )
+
+
+def test_compute_indicators_from_ohlcv_fallback() -> None:
+    """Verify that stocks with only OHLCV price rows (and missing/NULL technical_indicators rows)
+    have all technical indicators computed on the fly without error.
+    """
+    raw_df = _make_synthetic_stock_df(n_days=50, stocks=(101,))
+    ohlcv_only = raw_df[["stock_id", "datetime", "open", "high", "low", "close", "volume"]].copy()
+    ohlcv_only["rsi"] = np.nan
+    ohlcv_only["macd"] = np.nan
+    ohlcv_only["sma_20"] = np.nan
+
+    enriched = compute_indicators_from_ohlcv(ohlcv_only)
+    for col in ("sma_20", "ema_12", "ema_26", "macd", "macd_signal", "macd_hist", "rsi", "atr", "obv"):
+        assert col in enriched.columns
+        assert enriched[col].notna().all()
 
 
 def test_all_prediction_methods_registry() -> None:

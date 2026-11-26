@@ -1,10 +1,78 @@
 from typing import Generator, List, Optional, Sequence
 
+import numpy as np
 import pandas as pd
 from sqlalchemy import text
 
 from src.config.settings import Settings, load_settings, logger
 from src.data.database import DatabaseManager
+
+
+def compute_indicators_from_ohlcv(df: pd.DataFrame) -> pd.DataFrame:
+    """Compute technical indicators (SMA-20, EMA-12, EMA-26, MACD, MACD Signal, MACD Hist,
+    RSI-14, Bollinger Bands, ATR-14, OBV) directly from OHLCV price rows per stock_id when
+    the `technical_indicators` table has not yet been populated for a stock.
+    """
+    if df.empty:
+        return df.copy()
+
+    work = df.sort_values(["stock_id", "datetime"], ascending=[True, True]).reset_index(drop=True)
+    frames: List[pd.DataFrame] = []
+
+    for sid, grp in work.groupby("stock_id", sort=False):
+        g = grp.copy()
+        close = g["close"].astype(np.float64)
+        high = g["high"].astype(np.float64) if "high" in g.columns else close
+        low = g["low"].astype(np.float64) if "low" in g.columns else close
+        vol = g["volume"].fillna(0).astype(np.float64) if "volume" in g.columns else pd.Series(0.0, index=g.index)
+
+        sma_20 = close.rolling(20, min_periods=1).mean()
+        std_20 = close.rolling(20, min_periods=1).std(ddof=0).fillna(0.0)
+        boll_up = sma_20 + 2.0 * std_20
+        boll_low = sma_20 - 2.0 * std_20
+        boll_width = np.where(sma_20 > 0, (boll_up - boll_low) / sma_20, 0.0)
+
+        ema_12 = close.ewm(span=12, adjust=False).mean()
+        ema_26 = close.ewm(span=26, adjust=False).mean()
+        macd = ema_12 - ema_26
+        macd_signal = macd.ewm(span=9, adjust=False).mean()
+        macd_hist = macd - macd_signal
+
+        delta = close.diff().fillna(0.0)
+        gain = delta.clip(lower=0.0).rolling(14, min_periods=1).mean()
+        loss = (-delta.clip(upper=0.0)).rolling(14, min_periods=1).mean()
+        rs = gain / np.maximum(loss, 1e-12)
+        rsi = np.where(loss <= 1e-12, 50.0, 100.0 - (100.0 / (1.0 + rs)))
+
+        prev_close = close.shift(1).fillna(close)
+        tr = np.maximum(high - low, np.maximum((high - prev_close).abs(), (low - prev_close).abs()))
+        atr = pd.Series(tr, index=g.index).rolling(14, min_periods=1).mean()
+
+        direction = np.sign(delta.fillna(0.0))
+        obv = (vol * direction).cumsum().astype(np.int64)
+
+        g["indicator_id"] = g.get("indicator_id", pd.Series(np.arange(len(g), dtype=np.int64), index=g.index))
+        g["sma_20"] = g["sma_20"].fillna(sma_20) if "sma_20" in g.columns else sma_20
+        g["ema_12"] = g["ema_12"].fillna(ema_12) if "ema_12" in g.columns else ema_12
+        g["ema_26"] = g["ema_26"].fillna(ema_26) if "ema_26" in g.columns else ema_26
+        g["macd"] = g["macd"].fillna(macd) if "macd" in g.columns else macd
+        g["macd_signal"] = g["macd_signal"].fillna(macd_signal) if "macd_signal" in g.columns else macd_signal
+        g["macd_hist"] = g["macd_hist"].fillna(macd_hist) if "macd_hist" in g.columns else macd_hist
+        g["bollinger_upper"] = g["bollinger_upper"].fillna(boll_up) if "bollinger_upper" in g.columns else boll_up
+        g["bollinger_lower"] = g["bollinger_lower"].fillna(boll_low) if "bollinger_lower" in g.columns else boll_low
+        g["bollinger_width"] = (
+            g["bollinger_width"].fillna(pd.Series(boll_width, index=g.index))
+            if "bollinger_width" in g.columns
+            else boll_width
+        )
+        g["rsi"] = g["rsi"].fillna(pd.Series(rsi, index=g.index)) if "rsi" in g.columns else rsi
+        g["atr"] = g["atr"].fillna(atr) if "atr" in g.columns else atr
+        g["obv"] = g["obv"].fillna(obv) if "obv" in g.columns else obv
+        g["date_continuity"] = g["date_continuity"].fillna(True) if "date_continuity" in g.columns else True
+        g["two_crows"] = g["two_crows"].fillna(False) if "two_crows" in g.columns else False
+        frames.append(g)
+
+    return pd.concat(frames, ignore_index=True)
 
 
 class DataLoader:
@@ -31,34 +99,94 @@ class DataLoader:
         min_rows: int = 250,
         limit: Optional[int] = None,
     ) -> List[int]:
-        """Fetch stock_ids that have at least `min_rows` records since `start_date`."""
+        """Fetch stock_ids that have at least `min_rows` records since `start_date`
+        (checks `technical_indicators` first, and falls back to `stock_prices` if indicators table is empty).
+        """
         ind_table = self.schema_info["indicator_table"]
-        where_clauses = []
-        params: dict = {"min_rows": min_rows}
-        if start_date:
-            where_clauses.append("i.datetime >= :start_date")
-            params["start_date"] = start_date
+        price_table = self.schema_info["price_table"]
+        price_date_col = self.schema_info["price_date_col"]
 
-        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        limit_sql = "LIMIT :limit" if limit else ""
-        if limit:
-            params["limit"] = int(limit)
+        for tbl, dt_col in [(ind_table, "datetime"), (price_table, price_date_col)]:
+            where_clauses = []
+            params: dict = {"min_rows": min_rows}
+            if start_date:
+                where_clauses.append(f"t.{dt_col} >= :start_date")
+                params["start_date"] = start_date
 
-        query = text(
-            f"""
-            SELECT i.stock_id
-            FROM {ind_table} i
-            {where_sql}
-            GROUP BY i.stock_id
-            HAVING COUNT(*) >= :min_rows
-            ORDER BY i.stock_id ASC
-            {limit_sql}
-            """
-        )
-        with self.db.connection() as conn:
-            rows = conn.execute(query, params).fetchall()
-        stock_ids = [int(r[0]) for r in rows]
-        return stock_ids
+            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+            limit_sql = "LIMIT :limit" if limit else ""
+            if limit:
+                params["limit"] = int(limit)
+
+            query = text(
+                f"""
+                SELECT t.stock_id
+                FROM {tbl} t
+                {where_sql}
+                GROUP BY t.stock_id
+                HAVING COUNT(*) >= :min_rows
+                ORDER BY t.stock_id ASC
+                {limit_sql}
+                """
+            )
+            with self.db.connection() as conn:
+                rows = conn.execute(query, params).fetchall()
+            stock_ids = [int(r[0]) for r in rows]
+            if stock_ids:
+                return stock_ids
+
+        return []
+
+    def resolve_valid_stock_ids(self, requested_ids: Optional[Sequence[int]], fallback_limit: int = 1) -> List[int]:
+        """Verify if `requested_ids` exist in `stock_prices` or `technical_indicators`.
+        If none of the requested IDs have price records (e.g., stock_id=1 does not exist in DB),
+        raises a clear ValueError listing valid stock_ids and tickers available in the database.
+        """
+        price_table = self.schema_info["price_table"]
+        ind_table = self.schema_info["indicator_table"]
+
+        if requested_ids:
+            req_list = [int(x) for x in requested_ids]
+            with self.db.connection() as conn:
+                rows = conn.execute(
+                    text(
+                        f"SELECT DISTINCT stock_id FROM {price_table} WHERE stock_id = ANY(:sids) "
+                        f"UNION SELECT DISTINCT stock_id FROM {ind_table} WHERE stock_id = ANY(:sids)"
+                    ),
+                    {"sids": req_list},
+                ).fetchall()
+            valid = sorted(int(r[0]) for r in rows)
+            if valid:
+                return valid
+
+            # Lookup top 8 available stocks with price data to show a helpful message
+            with self.db.connection() as conn:
+                sample_rows = conn.execute(
+                    text(
+                        f"""
+                        SELECT s.stock_id, s.ticker, COUNT(*) AS rows_cnt
+                        FROM {price_table} p
+                        JOIN stocks s ON s.stock_id = p.stock_id
+                        GROUP BY s.stock_id, s.ticker
+                        HAVING COUNT(*) >= 35
+                        ORDER BY s.stock_id ASC
+                        LIMIT 8
+                        """
+                    )
+                ).fetchall()
+            if sample_rows:
+                examples = ", ".join(f"{r[1]} (stock_id={r[0]})" for r in sample_rows)
+                raise ValueError(
+                    f"No price/indicator history found for stock_id={req_list}. "
+                    f"Available stocks with data include: {examples}"
+                )
+            raise ValueError(
+                f"No historical price records found in PostgreSQL for stock_id={req_list}. "
+                f"Run 'POST /stocks/fetch' and 'POST /stocks/prices' first."
+            )
+
+        avail = self.get_available_stock_ids(start_date=None, min_rows=35, limit=fallback_limit)
+        return avail
 
     def load_stock_metadata(self, stock_ids: Optional[Sequence[int]] = None) -> pd.DataFrame:
         """Load stock descriptive attributes (sector, industry, market, ticker) from stocks table."""
@@ -90,33 +218,34 @@ class DataLoader:
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
     ) -> str:
-        """Construct the SQL query joining indicators and stock_prices on stock_id + datetime."""
+        """Construct the SQL query joining stock_prices with technical_indicators (LEFT JOIN on date)
+        so stocks that have prices in `stock_prices` work even if `technical_indicators` has not yet been calculated
+        or if timestamps differ by time-of-day.
+        """
         ind_table = self.schema_info["indicator_table"]
         price_table = self.schema_info["price_table"]
         price_date_col = self.schema_info["price_date_col"]
 
         conditions = []
         if filter_by_stock_ids:
-            conditions.append("i.stock_id = ANY(:stock_ids)")
+            conditions.append("p.stock_id = ANY(:stock_ids)")
         if start_date:
-            conditions.append("i.datetime >= :start_date")
             conditions.append(f"p.{price_date_col} >= :start_date")
         if end_date:
-            conditions.append("i.datetime <= :end_date")
             conditions.append(f"p.{price_date_col} <= :end_date")
 
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
         return f"""
             SELECT
-                i.indicator_id,
-                i.stock_id,
-                i.datetime,
+                COALESCE(i.indicator_id, p.price_id) AS indicator_id,
+                p.stock_id,
+                p.{price_date_col} AS datetime,
                 i.atr,
                 i.bollinger_lower,
                 i.bollinger_upper,
                 i.bollinger_width,
-                i.date_continuity,
+                COALESCE(i.date_continuity, TRUE) AS date_continuity,
                 i.ema_12,
                 i.ema_26,
                 i.macd,
@@ -125,18 +254,18 @@ class DataLoader:
                 i.obv,
                 i.rsi,
                 i.sma_20,
-                i.two_crows,
+                COALESCE(i.two_crows, FALSE) AS two_crows,
                 p.open,
                 p.high,
                 p.low,
                 p.close,
                 p.volume
-            FROM {ind_table} i
-            JOIN {price_table} p
+            FROM {price_table} p
+            LEFT JOIN {ind_table} i
                 ON i.stock_id = p.stock_id
-                AND i.datetime = p.{price_date_col}
+                AND CAST(i.datetime AS DATE) = CAST(p.{price_date_col} AS DATE)
             {where_clause}
-            ORDER BY i.stock_id ASC, i.datetime ASC
+            ORDER BY p.stock_id ASC, p.{price_date_col} ASC
         """
 
     def iter_chunks_by_stock_batches(
@@ -146,7 +275,9 @@ class DataLoader:
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
     ) -> Generator[pd.DataFrame, None, None]:
-        """Yield DataFrames chunk by chunk, grouped by batches of stock_id."""
+        """Yield DataFrames chunk by chunk, grouped by batches of stock_id.
+        Automatically fills in any missing technical indicator columns from OHLCV prices.
+        """
         b_size = batch_size or self.settings.database.stock_batch_size
         sql = text(
             self.build_select_query(
@@ -169,6 +300,8 @@ class DataLoader:
 
             if not chunk_df.empty:
                 chunk_df["datetime"] = pd.to_datetime(chunk_df["datetime"])
+                if chunk_df["rsi"].isna().any() or chunk_df["macd"].isna().any() or chunk_df["sma_20"].isna().any():
+                    chunk_df = compute_indicators_from_ohlcv(chunk_df)
                 yield chunk_df
 
     def iter_chunks_by_date_range(
@@ -193,6 +326,8 @@ class DataLoader:
                 chunk_df = pd.read_sql(sql, conn, params=params)
             if not chunk_df.empty:
                 chunk_df["datetime"] = pd.to_datetime(chunk_df["datetime"])
+                if chunk_df["rsi"].isna().any() or chunk_df["macd"].isna().any():
+                    chunk_df = compute_indicators_from_ohlcv(chunk_df)
                 yield chunk_df
 
     def load_data(
@@ -247,39 +382,33 @@ class DataLoader:
     def load_latest_stock_history(
         self,
         stock_ids: Optional[Sequence[int]] = None,
-        lookback_days: int = 90,
+        lookback_days: int = 120,
         batch_size: Optional[int] = None,
     ) -> pd.DataFrame:
-        """Load recent history for one or many stocks to run inference/prediction."""
-        ind_table = self.schema_info["indicator_table"]
+        """Load recent history for one or many stocks to run inference/prediction.
+        Uses `stock_prices` (and `LEFT JOIN technical_indicators`), computing any missing indicators on the fly.
+        """
+        price_table = self.schema_info["price_table"]
+        price_date_col = self.schema_info["price_date_col"]
+
+        valid_ids = self.resolve_valid_stock_ids(stock_ids, fallback_limit=20)
+        if not valid_ids:
+            return pd.DataFrame()
+
         with self.db.connection() as conn:
-            if stock_ids is not None and len(stock_ids) > 0:
-                max_dt_row = conn.execute(
-                    text(f"SELECT MAX(datetime) FROM {ind_table} WHERE stock_id = ANY(:sids)"),
-                    {"sids": [int(s) for s in stock_ids]},
-                ).fetchone()
-            else:
-                max_dt_row = conn.execute(text(f"SELECT MAX(datetime) FROM {ind_table}")).fetchone()
+            max_dt_row = conn.execute(
+                text(f"SELECT MAX({price_date_col}) FROM {price_table} WHERE stock_id = ANY(:sids)"),
+                {"sids": valid_ids},
+            ).fetchone()
         if not max_dt_row or max_dt_row[0] is None:
             return pd.DataFrame()
 
         max_dt = pd.Timestamp(max_dt_row[0])
-        cutoff_dt = (max_dt - pd.Timedelta(days=lookback_days)).strftime("%Y-%m-%d")
-
-        if stock_ids is None:
-            with self.db.connection() as conn:
-                rows = conn.execute(
-                    text(
-                        f"SELECT DISTINCT stock_id FROM {ind_table} "
-                        f"WHERE datetime >= :cutoff ORDER BY stock_id ASC"
-                    ),
-                    {"cutoff": cutoff_dt},
-                ).fetchall()
-            stock_ids = [int(r[0]) for r in rows]
+        cutoff_dt = (max_dt - pd.Timedelta(days=max(lookback_days, 180))).strftime("%Y-%m-%d")
 
         return self.load_data(
-            stock_ids=stock_ids,
+            stock_ids=valid_ids,
             start_date=cutoff_dt,
-            end_date=max_dt.strftime("%Y-%m-%d"),
+            end_date=(max_dt + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
             batch_size=batch_size,
         )
