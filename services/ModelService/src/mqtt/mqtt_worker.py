@@ -1,0 +1,420 @@
+import json
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+
+import pandas as pd
+import yaml
+
+from src.config.settings import DEFAULT_CONFIG_PATH, Settings, load_settings, logger
+from src.data.loader import DataLoader
+from src.features.classification import describe_all_categories, normalize_thresholds
+from src.prediction.predictor import MultiModelComparator, StockPredictor
+
+try:
+    import paho.mqtt.client as mqtt  # type: ignore[import-untyped]
+
+    HAS_PAHO_MQTT = True
+except ImportError:
+    mqtt = None  # type: ignore[assignment]
+    HAS_PAHO_MQTT = False
+
+
+def _create_paho_client() -> Any:
+    if not HAS_PAHO_MQTT or mqtt is None:
+        raise RuntimeError("paho-mqtt is not installed. Run `pip install paho-mqtt`.")
+    if hasattr(mqtt, "CallbackAPIVersion"):
+        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION1)
+    return mqtt.Client()
+
+
+class ModelMqttWorker:
+    """MQTT service worker for ModelService.
+    Subscribes to:
+      - `model/predict`: predict for a stock or list of stocks using a chosen method (or `"model": "all"`)
+      - `model/compare`: run ALL prediction methods (regression + classification) and return comparison + consensus + metrics
+      - `model/config`: inspect or dynamically change category thresholds (e.g. [-0.05, -0.02, 0.02, 0.05]) & default horizons
+      - `model/train`: trigger model training and evaluation across all methods for specified horizons
+    Publishes structured JSON responses to `model/result` (or `payload["reply_topic"]`).
+    """
+
+    def __init__(
+        self,
+        settings: Optional[Settings] = None,
+        models_dir: Optional[Path] = None,
+        loader: Optional[DataLoader] = None,
+        raw_df_provider: Optional[Callable[[Optional[Sequence[int]]], pd.DataFrame]] = None,
+        train_callback: Optional[Callable[..., Dict[str, Any]]] = None,
+        publish_callback: Optional[Callable[[str, str], None]] = None,
+    ) -> None:
+        self.settings = settings or load_settings()
+        self.models_dir = Path(models_dir or self.settings.models_dir)
+        self.loader = loader
+        self.raw_df_provider = raw_df_provider
+        self.train_callback = train_callback
+        self._publish_callback = publish_callback
+        self._client: Any = None
+        self.comparator = MultiModelComparator(settings=self.settings, models_dir=self.models_dir)
+
+    @property
+    def subscribe_topics(self) -> List[str]:
+        topics_map = self.settings.mqtt.subscribe_topics
+        return list(
+            dict.fromkeys(
+                [
+                    topics_map.get("predict", "model/predict"),
+                    topics_map.get("compare", "model/compare"),
+                    topics_map.get("train", "model/train"),
+                    topics_map.get("config", "model/config"),
+                ]
+            )
+        )
+
+    def _parse_payload(self, payload: Union[str, bytes, Dict[str, Any]]) -> Dict[str, Any]:
+        if isinstance(payload, dict):
+            return dict(payload)
+        if isinstance(payload, bytes):
+            text = payload.decode("utf-8").strip()
+        else:
+            text = str(payload).strip()
+        if not text:
+            return {}
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError("MQTT JSON payload must be a JSON object.")
+        return data
+
+    def _resolve_stock_ids(self, req: Dict[str, Any]) -> Optional[List[int]]:
+        if "stock_ids" in req and req["stock_ids"] is not None:
+            if isinstance(req["stock_ids"], (list, tuple)):
+                return [int(x) for x in req["stock_ids"]]
+            return [int(req["stock_ids"])]
+        if "stock_id" in req and req["stock_id"] is not None:
+            return [int(req["stock_id"])]
+        return None
+
+    def _resolve_horizons(self, req: Dict[str, Any]) -> List[int]:
+        if "horizons" in req and req["horizons"] is not None:
+            if isinstance(req["horizons"], (list, tuple)):
+                return [int(h) for h in req["horizons"]]
+            return [int(req["horizons"])]
+        if "horizon" in req and req["horizon"] is not None:
+            return [int(req["horizon"])]
+        return list(self.settings.target.default_horizons or [1, 2])
+
+    def _resolve_thresholds(self, req: Dict[str, Any]) -> List[float]:
+        if "thresholds" in req and req["thresholds"] is not None:
+            return normalize_thresholds(req["thresholds"])
+        return list(self.settings.classification.thresholds)
+
+    def _handle_config(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        if "thresholds" in req and req["thresholds"] is not None:
+            custom_labels = req.get("labels")
+            parsed_labels = {int(k): str(v) for k, v in custom_labels.items()} if isinstance(custom_labels, dict) else None
+            self.settings.classification.update_thresholds(req["thresholds"], custom_labels=parsed_labels)
+
+        if "horizon" in req and req["horizon"] is not None:
+            h = int(req["horizon"])
+            self.settings.target.horizon = h
+            self.settings.training.target_horizon = h
+
+        if "horizons" in req and req["horizons"] is not None:
+            hs = [int(x) for x in req["horizons"]]
+            self.settings.target.default_horizons = hs
+
+        if "default_model" in req and req["default_model"]:
+            self.settings.model["type"] = str(req["default_model"]).lower().strip()
+
+        if req.get("persist", False) and DEFAULT_CONFIG_PATH.exists():
+            try:
+                with open(DEFAULT_CONFIG_PATH, "r", encoding="utf-8") as f:
+                    cfg_data = yaml.safe_load(f) or {}
+                cfg_data.setdefault("target", {})["horizon"] = self.settings.target.horizon
+                cfg_data["target"]["default_horizons"] = self.settings.target.default_horizons
+                cfg_data.setdefault("classification", {})["thresholds"] = self.settings.classification.thresholds
+                cfg_data["classification"]["labels"] = self.settings.classification.labels
+                cfg_data.setdefault("model", {})["type"] = self.settings.model.get("type", "ridge")
+                with open(DEFAULT_CONFIG_PATH, "w", encoding="utf-8") as f:
+                    yaml.safe_dump(cfg_data, f, sort_keys=False)
+            except Exception as exc:
+                logger.warning("Could not persist updated config to %s: %s", DEFAULT_CONFIG_PATH, exc)
+
+        return {
+            "action": "config",
+            "default_model": self.settings.model.get("type", "ridge"),
+            "default_horizon": self.settings.target.horizon,
+            "default_horizons": self.settings.target.default_horizons,
+            "allowed_horizons": self.settings.target.allowed_horizons,
+            "classification": {
+                "enabled": self.settings.classification.enabled,
+                "num_categories": self.settings.classification.num_categories,
+                "thresholds": self.settings.classification.thresholds,
+                "categories": {str(k): v for k, v in self.settings.classification.labels.items()},
+            },
+            "available_regression_models": self.settings.models,
+            "available_classification_models": self.settings.classification_models,
+        }
+
+    def _handle_compare(self, req: Dict[str, Any], force_all: bool = True) -> Dict[str, Any]:
+        stock_ids = self._resolve_stock_ids(req)
+        horizons = self._resolve_horizons(req)
+        thresholds = self._resolve_thresholds(req)
+        include_metrics = bool(req.get("include_metrics", True))
+        max_stocks = int(req.get("max_stocks", 20))
+
+        model_param = req.get("models") or req.get("model") or req.get("model_key")
+        if force_all or model_param is None:
+            model_keys: Optional[List[str]] = ["all"]
+        elif isinstance(model_param, (list, tuple)):
+            model_keys = [str(m).lower().strip() for m in model_param]
+        else:
+            m_str = str(model_param).lower().strip()
+            model_keys = ["all"] if m_str in ("all", "*", "compare") else [m_str]
+
+        if self.raw_df_provider is not None:
+            raw_df = self.raw_df_provider(stock_ids)
+            comparison = self.comparator.predict_and_compare_from_dataframe(
+                raw_history_df=raw_df,
+                model_keys=model_keys,
+                horizons=horizons,
+                thresholds=thresholds,
+                include_metrics=include_metrics,
+                fit_missing_on_the_fly=bool(req.get("fit_missing_on_the_fly", True)),
+            )
+        else:
+            comparison = self.comparator.predict_and_compare_for_stocks(
+                stock_ids=stock_ids,
+                max_stocks=max_stocks,
+                model_keys=model_keys,
+                horizons=horizons,
+                thresholds=thresholds,
+                include_metrics=include_metrics,
+                fit_missing_on_the_fly=bool(req.get("fit_missing_on_the_fly", True)),
+                loader=self.loader,
+            )
+
+        action_name = "compare" if (model_keys == ["all"] or len(model_keys or []) > 1) else "predict"
+        return {
+            "action": action_name,
+            "requested_models": model_keys,
+            **comparison,
+        }
+
+    def _handle_predict(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        model_param = req.get("models") or req.get("model") or req.get("model_key")
+        # If user requests model="all" or multiple models on model/predict, run full comparison
+        if isinstance(model_param, (list, tuple)) or (
+            isinstance(model_param, str) and model_param.lower().strip() in ("all", "*", "compare")
+        ):
+            return self._handle_compare(req, force_all=False)
+
+        chosen_model = (
+            str(model_param).lower().strip()
+            if model_param
+            else str(self.settings.model.get("type", "ridge")).lower().strip()
+        )
+        req_with_model = {**req, "model": chosen_model}
+        res = self._handle_compare(req_with_model, force_all=False)
+        res["action"] = "predict"
+        res["selected_model"] = chosen_model
+        return res
+
+    def _handle_train(self, req: Dict[str, Any]) -> Dict[str, Any]:
+        horizons = self._resolve_horizons(req)
+        thresholds = self._resolve_thresholds(req)
+        max_stocks = req.get("max_stocks", self.settings.data.max_stocks)
+        tune = bool(req.get("tune", True))
+        reuse_parquet = bool(req.get("reuse_parquet", False))
+        include_classifiers = bool(req.get("include_classification_models", True))
+
+        self.settings.classification.update_thresholds(thresholds)
+
+        if self.train_callback is not None:
+            train_res = self.train_callback(
+                horizons=horizons,
+                thresholds=thresholds,
+                max_stocks=max_stocks,
+                tune=tune,
+                reuse_parquet=reuse_parquet,
+                include_classification_models=include_classifiers,
+            )
+            return {
+                "action": "train",
+                "horizons": horizons,
+                "thresholds": thresholds,
+                **train_res,
+            }
+
+        from src.main import run_training_pipeline
+
+        summary_by_horizon: Dict[str, Any] = {}
+        for h in horizons:
+            out = run_training_pipeline(
+                max_stocks=int(max_stocks) if max_stocks is not None else None,
+                horizon=int(h),
+                tune=tune,
+                reuse_parquet=reuse_parquet,
+                thresholds=thresholds,
+                include_classification_models=include_classifiers,
+                save_all_models=True,
+            )
+            best = out["best_candidate"]
+            lb_df: pd.DataFrame = out["leaderboard"]
+            summary_by_horizon[f"{h}d"] = {
+                "best_model_key": best["model_key"],
+                "best_model_name": best["model_name"],
+                "best_selection_score": round(float(best["selection_score"]), 5),
+                "models_evaluated": len(out["all_results"]),
+                "leaderboard": lb_df.to_dict(orient="records") if not lb_df.empty else [],
+            }
+
+        return {
+            "action": "train",
+            "horizons": horizons,
+            "thresholds": thresholds,
+            "categories": {str(k): v for k, v in describe_all_categories(thresholds).items()},
+            "results_by_horizon": summary_by_horizon,
+        }
+
+    def handle_message(
+        self,
+        topic: str,
+        payload: Union[str, bytes, Dict[str, Any]],
+        publish: bool = True,
+    ) -> Dict[str, Any]:
+        """Process an incoming MQTT message on `topic`, publish JSON response to `reply_topic` (or `model/result`),
+        and return the response dictionary.
+        """
+        t0 = time.perf_counter()
+        req_id = f"req-{uuid.uuid4().hex[:8]}"
+        reply_topic = self.settings.mqtt.publish_topic
+
+        try:
+            req = self._parse_payload(payload)
+            req_id = str(req.get("request_id", req_id))
+            reply_topic = str(req.get("reply_topic", self.settings.mqtt.publish_topic))
+
+            sub_map = self.settings.mqtt.subscribe_topics
+            action = str(req.get("action", "")).lower().strip()
+
+            if topic == sub_map.get("config", "model/config") or action == "config":
+                body = self._handle_config(req)
+            elif topic == sub_map.get("compare", "model/compare") or action == "compare":
+                body = self._handle_compare(req, force_all=False)
+            elif topic == sub_map.get("train", "model/train") or action == "train":
+                body = self._handle_train(req)
+            elif topic == sub_map.get("predict", "model/predict") or action in ("predict", ""):
+                body = self._handle_predict(req)
+            else:
+                raise ValueError(f"Unsupported MQTT topic '{topic}' or action '{action}'.")
+
+            response: Dict[str, Any] = {
+                "request_id": req_id,
+                "status": "ok",
+                "topic": topic,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "elapsed_sec": round(time.perf_counter() - t0, 4),
+                **body,
+            }
+        except Exception as exc:
+            logger.exception("Error handling MQTT message on topic '%s'", topic)
+            response = {
+                "request_id": req_id,
+                "status": "error",
+                "topic": topic,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "elapsed_sec": round(time.perf_counter() - t0, 4),
+                "error": str(exc),
+            }
+
+        if publish:
+            self.publish_json(reply_topic, response)
+        return response
+
+    def publish_json(self, topic: str, data: Dict[str, Any]) -> None:
+        payload_str = json.dumps(data, ensure_ascii=False)
+        if self._publish_callback is not None:
+            self._publish_callback(topic, payload_str)
+            return
+        if self._client is not None:
+            res = self._client.publish(topic, payload_str, qos=1)
+            res.wait_for_publish(timeout=10.0)
+
+    def _on_connect(self, client: Any, userdata: Any, flags: Any, rc: int) -> None:
+        logger.info("Connected to MQTT broker %s:%d (rc=%d)", self.settings.mqtt.host, self.settings.mqtt.port, rc)
+        for t in self.subscribe_topics:
+            client.subscribe(t, qos=1)
+            logger.info("Subscribed to MQTT topic: %s", t)
+
+    def _on_message(self, client: Any, userdata: Any, msg: Any) -> None:
+        logger.info("Received MQTT message on topic '%s' (%d bytes)", msg.topic, len(msg.payload))
+        self.handle_message(msg.topic, msg.payload, publish=True)
+
+    def run_forever(self) -> None:
+        """Connect to the Mosquitto broker and run the blocking MQTT event loop."""
+        client = _create_paho_client()
+        self._client = client
+        client.on_connect = self._on_connect
+        client.on_message = self._on_message
+
+        logger.info(
+            "Starting ModelService MQTT worker connecting to %s:%d...",
+            self.settings.mqtt.host,
+            self.settings.mqtt.port,
+        )
+        client.connect(self.settings.mqtt.host, self.settings.mqtt.port, keepalive=60)
+        client.loop_forever()
+
+
+def send_mqtt_request_and_wait(
+    topic: str,
+    payload: Union[str, Dict[str, Any]],
+    host: str = "localhost",
+    port: int = 1883,
+    reply_topic: Optional[str] = None,
+    timeout_sec: float = 30.0,
+) -> Dict[str, Any]:
+    """Helper utility to publish a request to `topic` (e.g. `model/predict` or `model/compare`)
+    and wait for the matching response on `reply_topic` (`model/result`).
+    """
+    client = _create_paho_client()
+    data = json.loads(payload) if isinstance(payload, str) else dict(payload)
+    req_id = str(data.get("request_id") or f"cli-{uuid.uuid4().hex[:8]}")
+    data["request_id"] = req_id
+    eff_reply_topic = str(reply_topic or data.get("reply_topic") or "model/result")
+    data["reply_topic"] = eff_reply_topic
+
+    received: Dict[str, Any] = {}
+    done_event = threading.Event()
+
+    def on_connect(c: Any, userdata: Any, flags: Any, rc: int) -> None:
+        c.subscribe(eff_reply_topic, qos=1)
+
+    def on_message(c: Any, userdata: Any, msg: Any) -> None:
+        try:
+            resp = json.loads(msg.payload.decode("utf-8"))
+            if isinstance(resp, dict) and resp.get("request_id") == req_id:
+                received.update(resp)
+                done_event.set()
+        except Exception:
+            pass
+
+    client.on_connect = on_connect
+    client.on_message = on_message
+    client.connect(host, port, keepalive=60)
+    client.loop_start()
+    try:
+        time.sleep(0.2)
+        pub_info = client.publish(topic, json.dumps(data), qos=1)
+        pub_info.wait_for_publish(timeout=5.0)
+        if not done_event.wait(timeout=timeout_sec):
+            raise TimeoutError(
+                f"Timed out after {timeout_sec}s waiting for MQTT reply on '{eff_reply_topic}' (request_id={req_id})."
+            )
+        return received
+    finally:
+        client.loop_stop()
+        client.disconnect()

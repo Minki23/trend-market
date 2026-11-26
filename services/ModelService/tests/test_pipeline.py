@@ -1,12 +1,21 @@
+import json
 from pathlib import Path
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from src.config.settings import load_settings
 from src.data.validation import DataValidationError, DataValidator, sort_stock_data
 from src.dataset.builder import DatasetBuilder, generate_target, get_feature_columns
 from src.dataset.splitter import ChronologicalSplitter
+from src.features.classification import (
+    assign_categories,
+    describe_all_categories,
+    format_category_label,
+    normalize_thresholds,
+)
 from src.features.lag_features import add_lag_features
 from src.features.returns import add_return_features
 from src.features.technical import (
@@ -15,7 +24,9 @@ from src.features.technical import (
     add_ema_features,
 )
 from src.features.volatility import add_volatility_features
-from src.prediction.predictor import StockPredictor
+from src.models.registry import MODEL_DISPLAY_NAMES, build_model_pipeline
+from src.mqtt.mqtt_worker import ModelMqttWorker
+from src.prediction.predictor import MultiModelComparator, StockPredictor
 from src.training.evaluation import compute_metrics
 from src.training.trainer import ModelTrainer
 
@@ -26,7 +37,7 @@ def _make_synthetic_stock_df(n_days: int = 80, stocks: tuple[int, ...] = (101, 2
     frames = []
     for sid in stocks:
         base_price = 100.0 if sid == 101 else 50.0
-        rets = rng.normal(0.001, 0.015, size=n_days)
+        rets = rng.normal(0.001, 0.025, size=n_days)
         close = base_price * np.cumprod(1.0 + rets)
         open_p = close * (1.0 + rng.normal(0, 0.003, size=n_days))
         high_p = np.maximum(open_p, close) * 1.01
@@ -88,7 +99,6 @@ def test_return_calculation_per_stock() -> None:
     assert np.isnan(out.loc[0, "return_1d"])
     assert np.isclose(out.loc[1, "return_1d"], 0.10)
     assert np.isclose(out.loc[2, "return_2d"], 0.21)
-    # Stock 2 first row must NOT use Stock 1's last close!
     assert np.isnan(out.loc[3, "return_1d"])
     assert np.isclose(out.loc[4, "return_1d"], -0.10)
     assert np.isclose(out.loc[5, "return_2d"], 0.08)
@@ -102,7 +112,6 @@ def test_volatility_calculation_per_stock() -> None:
     assert "volatility_10d" in out.columns
 
     s1 = out[out["stock_id"] == 1].reset_index(drop=True)
-    # First 4 rows of return_1d have <5 valid values (since index 0 is NaN)
     assert s1["volatility_5d"].iloc[:5].isna().all()
     expected_std = s1["return_1d"].iloc[1:6].std(ddof=1)
     assert np.isclose(s1["volatility_5d"].iloc[5], expected_std)
@@ -115,7 +124,7 @@ def test_bollinger_position_and_zero_division_guard() -> None:
             "datetime": pd.to_datetime(["2025-01-01", "2025-01-02"]),
             "close": [105.0, 100.0],
             "bollinger_lower": [100.0, 100.0],
-            "bollinger_upper": [110.0, 100.0],  # Row 1 has upper == lower (zero width)
+            "bollinger_upper": [110.0, 100.0],
         }
     )
     out = add_bollinger_features(df)
@@ -155,22 +164,48 @@ def test_lag_generation_per_stock_and_leakage_rejection() -> None:
         add_lag_features(df, lags=(-1,), columns=("rsi",))
 
 
-def test_target_generation_7d_and_configurable_horizon() -> None:
-    prices = [100.0 + i for i in range(15)]
+def test_category_binning_and_custom_thresholds() -> None:
+    """Verify 5-category binning (1: <=-5%, 2: -5% to -2%, 3: -2% to 2%, 4: 2% to 5%, 5: >5%)
+    and easy reconfiguration to custom thresholds or percentage inputs.
+    """
+    default_t = [-0.05, -0.02, 0.02, 0.05]
+    returns = [-0.10, -0.05, -0.03, -0.02, 0.0, 0.02, 0.035, 0.05, 0.08]
+    cats = assign_categories(returns, thresholds=default_t)
+    assert list(cats) == [1, 1, 2, 2, 3, 3, 4, 4, 5]
+
+    # Percentage syntax [-5, -2, 2, 5] must normalize identically to [-0.05, -0.02, 0.02, 0.05]
+    assert normalize_thresholds([-5, -2, 2, 5]) == [-0.05, -0.02, 0.02, 0.05]
+    cats_pct = assign_categories(returns, thresholds=[-5, -2, 2, 5])
+    assert list(cats_pct) == [1, 1, 2, 2, 3, 3, 4, 4, 5]
+
+    # Custom 3-category thresholds [-3%, +3%] -> categories 1..3
+    cats_3 = assign_categories([-0.04, 0.0, 0.04], thresholds=[-0.03, 0.03])
+    assert list(cats_3) == [1, 2, 3]
+    desc = describe_all_categories([-0.03, 0.03])
+    assert len(desc) == 3
+    assert "-3.0%" in format_category_label(1, [-0.03, 0.03])
+
+
+def test_two_day_and_multi_horizon_targets() -> None:
+    prices = [100.0, 101.0, 94.0, 95.0, 99.0, 105.0, 110.0, 112.0, 115.0, 120.0]
     df = pd.DataFrame(
         {
-            "stock_id": [1] * 15,
-            "datetime": pd.date_range("2025-01-01", periods=15, freq="B"),
+            "stock_id": [1] * len(prices),
+            "datetime": pd.date_range("2025-01-01", periods=len(prices), freq="B"),
             "close": prices,
         }
     )
-    out7 = generate_target(df, horizon=7)
-    assert np.isclose(out7.loc[0, "target_7d"], 107.0 / 100.0 - 1.0)
-    assert out7["target_7d"].iloc[-7:].isna().all()
-
-    out3 = generate_target(df, horizon=3)
-    assert np.isclose(out3.loc[0, "target_3d"], 103.0 / 100.0 - 1.0)
-    assert out3["target_3d"].iloc[-3:].isna().all()
+    out2 = generate_target(df, horizon=2, thresholds=[-0.05, -0.02, 0.02, 0.05])
+    assert "target_2d" in out2.columns
+    assert "target_cat_2d" in out2.columns
+    # Row 0: close[2] / close[0] - 1 = 94 / 100 - 1 = -0.06 -> Category 1 (<= -5%)
+    assert np.isclose(out2.loc[0, "target_2d"], -0.06)
+    assert int(out2.loc[0, "target_cat_2d"]) == 1
+    # Row 1: close[3] / close[1] - 1 = 95 / 101 - 1 = -0.0594 -> Category 1
+    assert int(out2.loc[1, "target_cat_2d"]) == 1
+    # Row 2: close[4] / close[2] - 1 = 99 / 94 - 1 = +0.05319 -> Category 5 (> +5%)
+    assert int(out2.loc[2, "target_cat_2d"]) == 5
+    assert out2["target_2d"].iloc[-2:].isna().all()
 
 
 def test_data_validation_duplicates_and_sorting() -> None:
@@ -193,7 +228,6 @@ def test_data_validation_duplicates_and_sorting() -> None:
     assert report.invalid_stock_id_count == 1
     assert report.duplicate_count == 1
     assert not clean_df.duplicated(subset=["stock_id", "datetime"]).any()
-    # Must be sorted by stock_id ASC, datetime ASC
     assert list(clean_df["stock_id"]) == [1, 1, 2]
     assert clean_df.loc[0, "datetime"] < clean_df.loc[1, "datetime"]
 
@@ -214,7 +248,6 @@ def test_no_data_leakage_from_future_rows() -> None:
     df_modified = df_orig.copy()
 
     cutoff_idx = 45
-    # Drastically alter all future prices, volumes, and indicators after cutoff_idx
     df_modified.loc[cutoff_idx + 1 :, "close"] *= 10.0
     df_modified.loc[cutoff_idx + 1 :, "high"] *= 10.0
     df_modified.loc[cutoff_idx + 1 :, "low"] *= 10.0
@@ -230,7 +263,6 @@ def test_no_data_leakage_from_future_rows() -> None:
     )
 
     feature_cols = get_feature_columns(proc_orig)
-    # Every single feature up to and including cutoff_idx must be identical
     pd.testing.assert_frame_equal(
         proc_orig.loc[:cutoff_idx, feature_cols],
         proc_mod.loc[:cutoff_idx, feature_cols],
@@ -240,40 +272,120 @@ def test_no_data_leakage_from_future_rows() -> None:
     )
 
 
-def test_end_to_end_training_persistence_and_prediction(tmp_path: Path) -> None:
-    raw_df = _make_synthetic_stock_df(n_days=120, stocks=(101, 202))
+def test_all_prediction_methods_registry() -> None:
+    """Verify that every regression, heuristic, ensemble, and native classification model in the registry
+    builds, fits, and predicts without error.
+    """
+    raw_df = _make_synthetic_stock_df(n_days=60, stocks=(101, 202))
     builder = DatasetBuilder()
-    proc_df = builder.process_dataframe(raw_df, horizon=7, lookback=10)
+    proc_df = builder.process_dataframe(raw_df, horizon=2, lookback=10)
+    feat_cols = get_feature_columns(proc_df)
+    X, y = DatasetBuilder.extract_xy(proc_df, target_col="target_2d", feature_cols=feat_cols)
+
+    for model_key in MODEL_DISPLAY_NAMES:
+        pipe = build_model_pipeline(model_key=model_key, thresholds=[-0.05, -0.02, 0.02, 0.05], horizon=2)
+        pipe.fit(X, y)
+        preds = pipe.predict(X.iloc[:5])
+        assert len(preds) == 5
+        assert np.all(np.isfinite(preds))
+
+
+def test_end_to_end_2d_training_classification_comparison_and_mqtt(tmp_path: Path) -> None:
+    """Verify end-to-end 1d and 2d training, persistence of multiple regression & classification methods,
+    single-model prediction, all-methods comparison, and MQTT message handling on model/predict,
+    model/compare, and model/config.
+    """
+    raw_df = _make_synthetic_stock_df(n_days=120, stocks=(101, 202))
+    settings = load_settings()
+    settings.models_dir = tmp_path / "models"
+    settings.models = ["dummy", "momentum_baseline", "ridge", "xgboost"]
+    settings.classification_models = ["dummy_classifier", "logistic_regression", "xgboost_clf"]
+
+    builder = DatasetBuilder(settings=settings)
+    proc_df = builder.process_dataframe(raw_df, horizons=[1, 2], lookback=10)
     feature_cols = get_feature_columns(proc_df)
 
-    trainer = ModelTrainer()
-    best, all_res, final_eval = trainer.run_model_comparison_and_selection(
-        df=proc_df,
-        model_keys=["dummy", "linear_regression", "ridge"],
-        target_col="target_7d",
-        feature_cols=feature_cols,
-        tune_hyperparameters=True,
+    trainer = ModelTrainer(settings=settings)
+    for h in (1, 2):
+        best, all_res, final_eval = trainer.run_model_comparison_and_selection(
+            df=proc_df,
+            model_keys=settings.models,
+            classification_model_keys=settings.classification_models,
+            include_classification_models=True,
+            target_col=f"target_{h}d",
+            horizon=h,
+            feature_cols=feature_cols,
+            tune_hyperparameters=False,
+            save_all_models=True,
+            output_dir=settings.models_dir,
+        )
+        assert best["model_key"] in (settings.models + settings.classification_models)
+        assert "category_accuracy" in best["mean_metrics"]
+
+    # 1. Single-model prediction (2d horizon)
+    predictor_2d = StockPredictor(model_key="xgboost", horizon=2, settings=settings)
+    preds_2d = predictor_2d.predict_from_dataframe(raw_df)
+    assert len(preds_2d) == 2
+    assert set(preds_2d["stock_id"]) == {101, 202}
+    assert (preds_2d["horizon"] == 2).all()
+    assert preds_2d["predicted_category"].isin([1, 2, 3, 4, 5]).all()
+
+    # 2. Native classifier prediction (with category probabilities 1..5)
+    clf_predictor = StockPredictor(model_key="logistic_regression", horizon=2, settings=settings)
+    clf_preds = clf_predictor.predict_from_dataframe(raw_df)
+    assert len(clf_preds) == 2
+    assert clf_preds["predicted_category"].isin([1, 2, 3, 4, 5]).all()
+    assert clf_preds["category_probabilities"].iloc[0] is not None
+    assert "category_3" in clf_preds["category_probabilities"].iloc[0]
+
+    # 3. MQTT worker handling: model/predict (single method), model/compare (all methods), and model/config
+    published_messages: List[Tuple[str, dict]] = []
+
+    def capture_publish(topic: str, payload_str: str) -> None:
+        published_messages.append((topic, json.loads(payload_str)))
+
+    worker = ModelMqttWorker(
+        settings=settings,
+        models_dir=settings.models_dir,
+        raw_df_provider=lambda sids: raw_df[raw_df["stock_id"].isin(sids)] if sids else raw_df,
+        publish_callback=capture_publish,
     )
 
-    saved = trainer.save_model(
-        pipeline=final_eval["pipeline"],
-        model_key=best["model_key"],
-        model_name=best["model_name"],
-        params=best["best_params"],
-        feature_cols=feature_cols,
-        training_start=final_eval["training_start"],
-        training_end=final_eval["training_end"],
-        validation_metrics=best["mean_metrics"],
-        test_metrics=final_eval["test_metrics"],
-        target_horizon=7,
-        lookback=10,
-        output_dir=tmp_path,
+    # 3a. Send message to choose specific method ("xgboost") for 1d and 2d
+    resp_single = worker.handle_message(
+        "model/predict",
+        {"request_id": "test-single", "stock_id": 101, "model": "xgboost", "horizons": [1, 2]},
     )
-    assert saved["model_path"].exists()
-    assert saved["metadata_path"].exists()
+    assert resp_single["status"] == "ok"
+    assert resp_single["action"] == "predict"
+    assert resp_single["selected_model"] == "xgboost"
+    assert len(resp_single["stocks"]) == 1
+    assert "1d" in resp_single["stocks"][0]["horizons"]
+    assert "2d" in resp_single["stocks"][0]["horizons"]
+    preds_101_2d = resp_single["stocks"][0]["horizons"]["2d"]["predictions_by_method"]
+    assert len(preds_101_2d) == 1
+    assert preds_101_2d[0]["model_key"] == "xgboost"
+    assert 1 <= preds_101_2d[0]["predicted_category"] <= 5
 
-    predictor = StockPredictor(model_dir=saved["model_path"].parent)
-    preds = predictor.predict_from_dataframe(raw_df)
-    assert len(preds) == 2
-    assert set(preds["stock_id"]) == {101, 202}
-    assert set(preds["predicted_direction"]).issubset({"UP", "DOWN"})
+    # 3b. Send message to use ALL methods and get comparison
+    resp_cmp = worker.handle_message(
+        "model/compare",
+        {"request_id": "test-cmp", "stock_id": 101, "horizons": [1, 2]},
+    )
+    assert resp_cmp["status"] == "ok"
+    assert resp_cmp["action"] == "compare"
+    h2_info = resp_cmp["stocks"][0]["horizons"]["2d"]
+    assert h2_info["methods_count"] == len(settings.models) + len(settings.classification_models)
+    assert "majority_vote_category" in h2_info["consensus"]
+    assert "best_ranked_model_pick" in h2_info["consensus"]
+    assert len(resp_cmp["leaderboard"]["2d"]) == len(settings.models) + len(settings.classification_models)
+
+    # 3c. Send message to dynamically change category thresholds (e.g. [-4%, -1%, +1%, +4%])
+    resp_cfg = worker.handle_message(
+        "model/config",
+        {"request_id": "test-cfg", "thresholds": [-0.04, -0.01, 0.01, 0.04]},
+    )
+    assert resp_cfg["status"] == "ok"
+    assert resp_cfg["classification"]["thresholds"] == [-0.04, -0.01, 0.01, 0.04]
+    assert len(published_messages) == 3
+    assert all(t == "model/result" for t, _ in published_messages)

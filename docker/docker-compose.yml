@@ -97,6 +97,28 @@ services:
       INDICATOR_BATCH_SIZE: ${INDICATOR_BATCH_SIZE}
     networks:
       - stock-network
+  model-service:
+    build: ../services/ModelService
+    container_name: model-service
+    restart: always
+    depends_on:
+      mosquitto:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: ${DB_HOST}
+      DB_PORT: ${DB_PORT}
+      DB_USER: ${DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME}
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+    volumes:
+      - ../services/ModelService/models:/app/models
+      - ../services/ModelService/experiments:/app/experiments
+    networks:
+      - stock-network
   # Seić wspólna do wszystkich serwisów
 networks:
   stock-network:
