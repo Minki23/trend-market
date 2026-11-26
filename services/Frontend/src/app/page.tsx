@@ -42,22 +42,28 @@ interface LogEntry {
   message: string;
 }
 
+type ActivePage = "predict" | "train" | "data" | "logs";
+
 const API_BASE = "/api/backend";
 
 export default function HomePage() {
+  // Top-level Navigation Menu State (no page scrolling)
+  const [activePage, setActivePage] = useState<ActivePage>("predict");
+
+  // Predict & Compare Controls
   const [stockIdInput, setStockIdInput] = useState<string>("");
   const [tickerInput, setTickerInput] = useState<string>("");
   const [tickersList, setTickersList] = useState<string[]>([]);
   const [selectedHorizons, setSelectedHorizons] = useState<number[]>([1, 2]);
   const [selectedModel, setSelectedModel] = useState<string>("xgboost");
+
+  // Category Thresholds & Train Dataframe Selection
   const [thresholdsInput, setThresholdsInput] = useState<string>(
     "-0.05, -0.02, 0.02, 0.05"
   );
   const [customCategoriesMap, setCustomCategoriesMap] = useState<
     Record<string, string> | undefined
   >(undefined);
-
-  // Training & Testing Dataframe Selection State
   const [datasetSource, setDatasetSource] = useState<string>("database_full");
   const [availableDataframes, setAvailableDataframes] = useState<any[]>([
     {
@@ -67,17 +73,17 @@ export default function HomePage() {
     },
     {
       key: "database_subset",
-      label: "PostgreSQL — Filtered Subset (Max Stocks / Selected Tickers / Date Range)",
+      label: "PostgreSQL — Filtered Subset (Max Stocks / Tickers)",
       type: "database",
     },
     {
       key: "dataset.parquet",
-      label: "Cached Parquet — Full Engineered Dataset (dataset.parquet)",
+      label: "Cached Parquet — Full Dataset (dataset.parquet)",
       type: "parquet",
     },
     {
       key: "train.parquet",
-      label: "Cached Parquet — Training Split (train.parquet)",
+      label: "Cached Parquet — Train Split (train.parquet)",
       type: "parquet",
     },
     {
@@ -100,12 +106,13 @@ export default function HomePage() {
   const [testStartDate, setTestStartDate] = useState<string>("2025-01-01");
   const [testEndDate, setTestEndDate] = useState<string>("2026-12-31");
   const [trainingYears, setTrainingYears] = useState<string>("3");
-  const [useCustomDateSplits, setUseCustomDateSplits] = useState<boolean>(false);
+  const [useCustomDateSplits, setUseCustomDateSplits] =
+    useState<boolean>(false);
   const [tuneHyperparams, setTuneHyperparams] = useState<boolean>(true);
   const [waitForTrainCompletion, setWaitForTrainCompletion] =
     useState<boolean>(false);
 
-  // Stocks, Prices & Indicators Data Pipeline State
+  // Stocks, Prices & Indicators Pipeline State
   const [singleFetchTicker, setSingleFetchTicker] = useState<string>("");
   const [continuityTicker, setContinuityTicker] = useState<string>("");
   const [priceLookupStockId, setPriceLookupStockId] = useState<string>("1");
@@ -114,18 +121,21 @@ export default function HomePage() {
   );
   const [dataInspectorPayload, setDataInspectorPayload] = useState<any>(null);
 
+  // Progress Bar & Status Strip State
   const [percent, setPercent] = useState<number>(0);
   const [progressState, setProgressState] = useState<
     "idle" | "running" | "completed" | "error"
   >("idle");
   const [statusHtml, setStatusHtml] = useState<string>(
-    "Ready. Select a stock and click <strong>Send Predict Msg</strong> or <strong>Compare All Methods</strong>."
+    "Ready. Choose a ticker/stock and run a prediction or comparison."
   );
   const [elapsedSecStr, setElapsedSecStr] = useState<string>("0.0s");
 
+  // Logs & Results Sub-views
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [autoScrollLogs, setAutoScrollLogs] = useState<boolean>(true);
-  const [activeTab, setActiveTab] = useState<string>("2d");
+  const [predictSubTab, setPredictSubTab] = useState<string>("2d");
+  const [logsSubTab, setLogsSubTab] = useState<"logs" | "json">("logs");
   const [latestResponse, setLatestResponse] = useState<any>(null);
 
   const logStreamRef = useRef<HTMLDivElement | null>(null);
@@ -166,13 +176,13 @@ export default function HomePage() {
     if (autoScrollLogs && logStreamRef.current) {
       logStreamRef.current.scrollTop = logStreamRef.current.scrollHeight;
     }
-  }, [logs, autoScrollLogs]);
+  }, [logs, autoScrollLogs, activePage, logsSubTab]);
 
   useEffect(() => {
     addLog(
       "INFO",
       "NextJS-UI",
-      "TrendMarket Next.js Prediction & Multi-Model Comparison Console initialized."
+      "TrendMarket Compact Console initialized. Use the top menu to switch workspaces."
     );
     loadTickersAutocomplete();
     pollServerProgressAndLogs(false);
@@ -246,13 +256,13 @@ export default function HomePage() {
         if (simStep === 1) {
           updateProgress(
             14,
-            "Waiting for ModelService to query PostgreSQL price & indicator history...",
+            "Querying PostgreSQL historical prices & technical indicators...",
             "running"
           );
           addLog(
             "INFO",
             "ModelService",
-            `Querying PostgreSQL historical prices & technical indicators for horizons ${JSON.stringify(
+            `Querying PostgreSQL historical prices & indicators for horizons ${JSON.stringify(
               horizons
             )}...`
           );
@@ -265,7 +275,7 @@ export default function HomePage() {
           addLog(
             "INFO",
             "FeatureBuilder",
-            "Computing return windows, rolling volatility, RSI/MACD/Bollinger ratios, and lag features (1..20d)..."
+            "Computing return windows, rolling volatility, RSI/MACD/Bollinger ratios, and lags (1..20d)..."
           );
         } else {
           const mIdx = simStep - 3;
@@ -277,11 +287,11 @@ export default function HomePage() {
             );
             updateProgress(
               pct,
-              `Running inference & category assignment [${mIdx + 1}/${
+              `Running [${mIdx + 1}/${
                 methodsToTrace.length
-              }]: <code>${mKey}</code> across horizons ${horizons
+              }]: <code>${mKey}</code> (${horizons
                 .map((h) => h + "d")
-                .join(", ")}...`,
+                .join(", ")})...`,
               "running"
             );
             if (
@@ -376,10 +386,10 @@ export default function HomePage() {
       addLog(
         "INFO",
         "DBAccessService",
-        `Loaded ${tickers.length} stock tickers from PostgreSQL for autocomplete.`
+        `Loaded ${tickers.length} stock tickers from PostgreSQL.`
       );
     } catch {
-      // ignore if container is starting
+      // ignore on boot
     }
   };
 
@@ -447,7 +457,7 @@ export default function HomePage() {
       stopOperationProgress(
         false,
         `MQTT Status: <strong>${data.status || "error"}</strong> — ${
-          data.error || data.message || "Check Raw JSON tab"
+          data.error || data.message || "See Logs & JSON page"
         }`,
         data.elapsed_sec
       );
@@ -473,11 +483,11 @@ export default function HomePage() {
             `Result-${hk}`,
             `stock_id=${s.stock_id} (${s.datetime}) | Methods=${
               hInfo.methods_count
-            } | Majority Category=${c.majority_vote_category_label} (${(
+            } | Majority Cat=${c.majority_vote_category_label} (${(
               (c.category_agreement_ratio || 0) * 100
-            ).toFixed(0)}% agree) | Mean Return=${
+            ).toFixed(0)}%) | Mean Return=${
               c.mean_predicted_return_pct
-            } | Best Pick=${
+            } | Best=${
               best
                 ? `${best.model_name} (${best.predicted_return_pct}, Cat ${best.predicted_category})`
                 : "N/A"
@@ -491,11 +501,10 @@ export default function HomePage() {
       (h: number) => `${h}d`
     );
     if (
-      !availHorizons.includes(activeTab) &&
-      activeTab !== "leaderboard" &&
-      activeTab !== "raw"
+      !availHorizons.includes(predictSubTab) &&
+      predictSubTab !== "leaderboard"
     ) {
-      setActiveTab(
+      setPredictSubTab(
         availHorizons.includes("2d") ? "2d" : availHorizons[0] || "2d"
       );
     }
@@ -515,16 +524,17 @@ export default function HomePage() {
     if (selectedModel === "all") {
       return runCompareAllMethods();
     }
+    setActivePage("predict");
     const payload = buildRequestPayload(selectedModel);
     const targetLabel = payload.ticker
       ? `ticker=${payload.ticker}`
-      : `stock_id=${payload.stock_id}`;
+      : `stock_id=${payload.stock_id || "auto"}`;
     addLog(
       "INFO",
       "HTTP-Out",
-      `POST /models/predict -> MQTT topic 'model/predict' (${targetLabel}, model='${selectedModel}', horizons=${JSON.stringify(
+      `POST /models/predict -> MQTT 'model/predict' (${targetLabel}, model='${selectedModel}', horizons=${JSON.stringify(
         payload.horizons
-      )}, thresholds=${JSON.stringify(payload.thresholds)})`
+      )})`
     );
     startOperationProgress(
       `Predicting with <strong>${selectedModel}</strong>`,
@@ -547,14 +557,15 @@ export default function HomePage() {
   };
 
   const runCompareAllMethods = async () => {
+    setActivePage("predict");
     const payload = buildRequestPayload("all");
     const targetLabel = payload.ticker
       ? `ticker=${payload.ticker}`
-      : `stock_id=${payload.stock_id}`;
+      : `stock_id=${payload.stock_id || "auto"}`;
     addLog(
       "INFO",
       "HTTP-Out",
-      `POST /models/compare -> MQTT topic 'model/compare' (${targetLabel}, ALL 29 methods, horizons=${JSON.stringify(
+      `POST /models/compare -> MQTT 'model/compare' (${targetLabel}, ALL 29 methods, horizons=${JSON.stringify(
         payload.horizons
       )})`
     );
@@ -583,7 +594,7 @@ export default function HomePage() {
     addLog(
       "INFO",
       "HTTP-Out",
-      `POST /models/config -> MQTT topic 'model/config' (thresholds=${JSON.stringify(
+      `POST /models/config -> MQTT 'model/config' (thresholds=${JSON.stringify(
         thresholds
       )}, persist=true)`
     );
@@ -610,7 +621,7 @@ export default function HomePage() {
         addLog(
           "SUCCESS",
           "MQTT-In",
-          `Thresholds updated on ModelService: ${JSON.stringify(
+          `Thresholds updated: ${JSON.stringify(
             data.classification.thresholds
           )} (${data.classification.num_categories} categories)`
         );
@@ -630,21 +641,14 @@ export default function HomePage() {
         stopOperationProgress(
           false,
           `MQTT response (${data.status || "info"}): ${
-            data.error || data.message || "Check raw JSON"
+            data.error || data.message || "Check Logs & JSON"
           }`,
           data.elapsed_sec
         );
       }
     } catch (err: any) {
-      addLog(
-        "ERROR",
-        "HTTP-Err",
-        `Failed to update thresholds: ${err.message}`
-      );
-      stopOperationProgress(
-        false,
-        `Failed to update thresholds: ${err.message}`
-      );
+      addLog("ERROR", "HTTP-Err", `Failed to update thresholds: ${err.message}`);
+      stopOperationProgress(false, `Failed to update thresholds: ${err.message}`);
     }
   };
 
@@ -654,11 +658,7 @@ export default function HomePage() {
       "HTTP-Out",
       "GET /models/config -> Querying active ModelService configuration via MQTT..."
     );
-    startOperationProgress(
-      "Loading ModelService Configuration",
-      "config",
-      [1, 2]
-    );
+    startOperationProgress("Loading ModelService Configuration", "config", [1, 2]);
     try {
       const resp = await fetch(`${API_BASE}/models/config`);
       const data = await resp.json();
@@ -680,75 +680,38 @@ export default function HomePage() {
         addLog(
           "SUCCESS",
           "MQTT-In",
-          `Loaded config (default_horizon=${
-            data.default_horizon
-          }d, ${regCount} regression models, ${clfCount} classification models, thresholds=${JSON.stringify(
-            data.classification.thresholds
-          )})`
+          `Loaded config (default_horizon=${data.default_horizon}d, ${regCount} reg + ${clfCount} clf models)`
         );
         stopOperationProgress(
           true,
-          `Loaded configuration from ModelService (default horizon=${data.default_horizon}d, ${data.classification.num_categories} categories).`,
+          `Loaded configuration (default horizon=${data.default_horizon}d, ${data.classification.num_categories} categories).`,
           data.elapsed_sec
         );
       } else {
-        addLog(
-          "WARN",
-          "MQTT-In",
-          `Config response status=${data.status}: ${
-            data.message || data.error || ""
-          }`
-        );
         stopOperationProgress(
           false,
-          `ModelService config status: ${data.status || "unknown"} — ${
-            data.message || data.error || ""
-          }`
+          `ModelService config status: ${data.status || "unknown"}`
         );
       }
     } catch (err: any) {
-      addLog(
-        "ERROR",
-        "HTTP-Err",
-        `Could not reach DBAccessService /models/config: ${err.message}`
-      );
-      stopOperationProgress(
-        false,
-        `Could not reach DBAccessService /models/config: ${err.message}`
-      );
+      addLog("ERROR", "HTTP-Err", `Could not reach /models/config: ${err.message}`);
+      stopOperationProgress(false, `Could not reach /models/config: ${err.message}`);
     }
   };
 
   const fetchLatestResult = async () => {
-    addLog(
-      "INFO",
-      "HTTP-Out",
-      "GET /models/result/latest -> Fetching most recent cached MQTT reply..."
-    );
+    addLog("INFO", "HTTP-Out", "GET /models/result/latest -> Fetching cached MQTT reply...");
     try {
       const resp = await fetch(`${API_BASE}/models/result/latest`);
       const data = await resp.json();
       if (data && Object.keys(data).length > 0) {
-        addLog(
-          "SUCCESS",
-          "Cache",
-          `Loaded cached result (request_id=${data.request_id}, action=${data.action})`
-        );
+        addLog("SUCCESS", "Cache", `Loaded cached result (request_id=${data.request_id})`);
         handleApiResponse(data);
       } else {
-        addLog("INFO", "Cache", "No cached MQTT result in DBAccessService yet.");
-        updateProgress(
-          0,
-          "No cached MQTT result in DBAccessService yet.",
-          "completed"
-        );
+        updateProgress(0, "No cached MQTT result in DBAccessService yet.", "completed");
       }
     } catch (err: any) {
-      addLog(
-        "ERROR",
-        "HTTP-Err",
-        `Error fetching latest result: ${err.message}`
-      );
+      addLog("ERROR", "HTTP-Err", `Error fetching latest result: ${err.message}`);
     }
   };
 
@@ -798,27 +761,19 @@ export default function HomePage() {
       datasetSource === "database_full"
         ? "WHOLE PostgreSQL Dataset (ALL Stocks)"
         : datasetSource === "database_subset"
-        ? `PostgreSQL Subset (max_stocks=${
-            trainPayload.max_stocks || "ALL"
-          }, tickers=${trainPayload.tickers?.length || "ALL"})`
+        ? `PostgreSQL Subset (max_stocks=${trainPayload.max_stocks || "ALL"})`
         : `Parquet Dataframe (${datasetSource})`;
 
     addLog(
       "INFO",
       "HTTP-Out",
-      `POST /models/train -> Dispatching training job on [${scopeDesc}] for horizons=${JSON.stringify(
+      `POST /models/train -> Training on [${scopeDesc}] for horizons=${JSON.stringify(
         selectedHorizons
-      )}${
-        useCustomDateSplits
-          ? ` | Train: ${trainStartDate}..${trainEndDate}, Val: ${valStartDate}..${valEndDate}, Test: ${testStartDate}..${testEndDate}`
-          : ` | Walk-Forward (${trainingYears}y window)`
-      }...`
+      )}...`
     );
 
     startOperationProgress(
-      `Training Models on <strong>${scopeDesc}</strong> (Horizons ${JSON.stringify(
-        selectedHorizons
-      )})`,
+      `Training Models on <strong>${scopeDesc}</strong>`,
       "all",
       selectedHorizons
     );
@@ -841,89 +796,50 @@ export default function HomePage() {
           addLog(
             "SUCCESS",
             `Train-${hk}`,
-            `Finished training ${hVal.models_evaluated} models on [${scopeDesc}] | Best: ${hVal.best_model_name} (score=${hVal.best_selection_score})`
+            `Trained ${hVal.models_evaluated} models on [${scopeDesc}] | Best: ${hVal.best_model_name}`
           );
         }
         setLatestResponse({ ...data, leaderboard: lbMap });
-        setActiveTab("leaderboard");
         stopOperationProgress(
           true,
-          `Completed training on <strong>${scopeDesc}</strong> in ${data.elapsed_sec}s. Displaying Validation & Test Leaderboard.`,
+          `Completed training on <strong>${scopeDesc}</strong> in ${data.elapsed_sec}s.`,
           data.elapsed_sec
         );
       } else {
         addLog(
           "SUCCESS",
           "MQTT-Out",
-          `Training job accepted (request_id=${data.request_id}, source=${datasetSource}): ${
-            data.message || "Running in background."
-          }`
+          `Training job accepted (request_id=${data.request_id}): ${data.message || "Running in background."}`
         );
         stopOperationProgress(
           true,
-          `Training job dispatched on <strong>${scopeDesc}</strong> (${data.status}): ${
-            data.message || "ModelService is training in background. Watch live logs below."
-          }`
+          `Training job dispatched on <strong>${scopeDesc}</strong> (${data.status}).`
         );
       }
     } catch (err: any) {
-      addLog(
-        "ERROR",
-        "HTTP-Err",
-        `Failed to dispatch training: ${err.message}`
-      );
-      stopOperationProgress(
-        false,
-        `Failed to dispatch training: ${err.message}`
-      );
+      addLog("ERROR", "HTTP-Err", `Failed to dispatch training: ${err.message}`);
+      stopOperationProgress(false, `Failed to dispatch training: ${err.message}`);
     }
   };
 
   const triggerIndicatorCalculation = async (
     endpoint = "/stocks/indicators/calculate"
   ) => {
-    addLog(
-      "INFO",
-      "HTTP-Out",
-      `POST ${endpoint} -> Starting technical indicator calculation across stocks...`
-    );
-    updateProgress(
-      35,
-      `Triggering technical indicator calculation (<code>POST ${endpoint}</code>)...`,
-      "running"
-    );
+    addLog("INFO", "HTTP-Out", `POST ${endpoint} -> Starting indicator calculation...`);
+    updateProgress(35, `Triggering indicator calculation (<code>POST ${endpoint}</code>)...`, "running");
     try {
-      const resp = await fetch(`${API_BASE}${endpoint}`, {
-        method: "POST",
-      });
+      const resp = await fetch(`${API_BASE}${endpoint}`, { method: "POST" });
       const data = await resp.json();
       setDataInspectorTitle(`POST ${endpoint}`);
       setDataInspectorPayload(data);
-      addLog(
-        "SUCCESS",
-        "IndicatorSvc",
-        `Indicator calculation status='${data.status}': ${data.message}`
-      );
-      updateProgress(
-        100,
-        `Indicator calculation: <strong>${data.status}</strong> — ${data.message}`,
-        "completed"
-      );
+      addLog("SUCCESS", "IndicatorSvc", `Status='${data.status}': ${data.message}`);
+      updateProgress(100, `Indicator calculation: <strong>${data.status}</strong> — ${data.message}`, "completed");
     } catch (err: any) {
-      addLog(
-        "ERROR",
-        "IndicatorSvc",
-        `Indicator trigger failed: ${err.message}`
-      );
-      updateProgress(
-        100,
-        `Indicator trigger failed: ${err.message}`,
-        "error"
-      );
+      addLog("ERROR", "IndicatorSvc", `Indicator trigger failed: ${err.message}`);
+      updateProgress(100, `Indicator trigger failed: ${err.message}`, "error");
     }
   };
 
-  // --- Stocks, Prices & Indicators Endpoints Handlers ---
   const callStockPipelineEndpoint = async (
     method: "GET" | "POST" | "DELETE",
     path: string,
@@ -944,10 +860,10 @@ export default function HomePage() {
       setDataInspectorPayload(parsed);
 
       const summaryInfo = Array.isArray(parsed)
-        ? `Returned ${parsed.length} record(s)`
+        ? `${parsed.length} record(s)`
         : typeof parsed === "object" && parsed !== null
-        ? `Returned object (${Object.keys(parsed).length} keys)`
-        : `Result: ${String(parsed)}`;
+        ? `${Object.keys(parsed).length} key(s)`
+        : String(parsed);
 
       addLog(
         resp.ok ? "SUCCESS" : "ERROR",
@@ -956,17 +872,17 @@ export default function HomePage() {
       );
       updateProgress(
         100,
-        `Completed <code>${method} ${path}</code> (${summaryInfo}). View details in the <strong>Stocks / Prices / Indicators Data</strong> tab.`,
+        `Completed <code>${method} ${path}</code> (${summaryInfo}).`,
         resp.ok ? "completed" : "error"
       );
-      setActiveTab("data_inspector");
+      setActivePage("data");
     } catch (err: any) {
       addLog("ERROR", "HTTP-Err", `${method} ${path} failed: ${err.message}`);
       updateProgress(100, `${method} ${path} failed: ${err.message}`, "error");
     }
   };
 
-  // Computed data for UI
+  // Computed values
   const parsedThresholds = parseThresholds();
   const numCategories = parsedThresholds.length + 1;
 
@@ -989,14 +905,12 @@ export default function HomePage() {
     return { id: c, label, cls: getCategoryClass(c, numCategories) };
   });
 
-  const availableHorizonKeys: string[] = (
-    latestResponse?.horizons || [2, 1]
-  )
+  const availableHorizonKeys: string[] = (latestResponse?.horizons || [2, 1])
     .map((h: number) => `${h}d`)
     .sort((a: string, b: string) => parseInt(b, 10) - parseInt(a, 10));
 
   const currentStock = latestResponse?.stocks?.[0];
-  const currentHorizonData = currentStock?.horizons?.[activeTab];
+  const currentHorizonData = currentStock?.horizons?.[predictSubTab];
   const consensus = currentHorizonData?.consensus || {};
   const methodsList: any[] = currentHorizonData?.predictions_by_method || [];
 
@@ -1016,864 +930,268 @@ export default function HomePage() {
   const fmtNum = (v: any) =>
     v !== null && v !== undefined ? Number(v).toFixed(4) : "—";
 
-  const stepThresholds = [2, 15, 30, 50, 98];
-  const getStepClass = (idx: number) => {
-    if (percent >= 100 || percent > stepThresholds[idx] + 20) return "step-item done";
-    if (percent >= stepThresholds[idx]) return "step-item active";
-    return "step-item";
-  };
-
   return (
-    <>
-      <header>
+    <div className="app-shell">
+      {/* 1. Compact Top Navigation Bar */}
+      <header className="top-bar">
         <div className="brand">
           <span className="brand-badge">TM</span>
-          <div>
-            <h1>TrendMarket Next.js Prediction &amp; Model Comparison Console</h1>
-            <p>
-              2-Day Ahead Forecasting (t+1 &amp; t+2) • Configurable Return
-              Categories (1..5) • 29 Regression &amp; Classification Methods via
-              MQTT
-            </p>
-          </div>
+          <h1>TrendMarket AI Console</h1>
         </div>
-        <div className="header-actions">
-          <button className="btn btn-secondary" onClick={loadConfig}>
-            Refresh Config
-          </button>
-          <button className="btn btn-secondary" onClick={fetchLatestResult}>
-            Latest MQTT Reply
+
+        <nav className="nav-menu">
+          <button
+            className={`nav-btn ${activePage === "predict" ? "active" : ""}`}
+            onClick={() => setActivePage("predict")}
+          >
+            1. Predict &amp; Compare
           </button>
           <button
-            className="btn btn-secondary"
-            onClick={() =>
-              triggerIndicatorCalculation("/stocks/indicators/calculate")
-            }
+            className={`nav-btn ${activePage === "train" ? "active" : ""}`}
+            onClick={() => setActivePage("train")}
           >
-            Calculate DB Indicators
+            2. Train, Splits &amp; Categories
           </button>
-          <button className="btn btn-purple" onClick={triggerTraining}>
-            Train All Models (MQTT)
+          <button
+            className={`nav-btn ${activePage === "data" ? "active" : ""}`}
+            onClick={() => setActivePage("data")}
+          >
+            3. Stocks, Prices &amp; Indicators
+          </button>
+          <button
+            className={`nav-btn ${activePage === "logs" ? "active" : ""}`}
+            onClick={() => setActivePage("logs")}
+          >
+            4. Live Logs &amp; JSON ({logs.length})
+          </button>
+        </nav>
+
+        <div className="header-actions">
+          <button className="btn btn-secondary btn-sm" onClick={loadConfig}>
+            Sync Config
+          </button>
+          <button className="btn btn-secondary btn-sm" onClick={fetchLatestResult}>
+            Latest Reply
           </button>
         </div>
       </header>
 
-      <div className="container">
-        {/* Left Sidebar Controls */}
-        <aside>
-          <div className="card">
-            <div className="card-header">
-              <div className="card-title">1. Predict or Compare Methods</div>
-            </div>
+      {/* 2. Slim Real-Time Progress & Status Strip */}
+      <div className="progress-strip">
+        <div className="progress-status-left">
+          <span
+            className={`pulse-dot ${
+              progressState === "running"
+                ? "running"
+                : progressState === "error"
+                ? "error"
+                : ""
+            }`}
+          />
+          <span dangerouslySetInnerHTML={{ __html: statusHtml }} />
+        </div>
 
-            <div className="form-group">
-              <label htmlFor="stockIdInput">Stock ID or Ticker</label>
-              <div className="row-2">
-                <input
-                  type="number"
-                  id="stockIdInput"
-                  placeholder="Stock ID (e.g. 101)"
-                  value={stockIdInput}
-                  onChange={(e) => setStockIdInput(e.target.value)}
-                />
-                <input
-                  type="text"
-                  id="tickerInput"
-                  list="tickerList"
-                  placeholder="Or Ticker (e.g. CDR.WA)"
-                  value={tickerInput}
-                  onChange={(e) => setTickerInput(e.target.value)}
-                />
-                <datalist id="tickerList">
-                  {tickersList.map((t) => (
-                    <option key={t} value={t} />
-                  ))}
-                </datalist>
-              </div>
-              <p className="muted" style={{ marginTop: "0.25rem" }}>
-                Provide either numeric Stock ID or select a Ticker from DB.
-              </p>
-            </div>
-
-            <div className="form-group">
-              <label>Prediction Horizons (Days Ahead)</label>
-              <div className="checkbox-group">
-                {[
-                  { h: 1, label: "1d (t+1)" },
-                  { h: 2, label: "2d (t+2)" },
-                  { h: 3, label: "3d" },
-                  { h: 5, label: "5d" },
-                  { h: 7, label: "7d" },
-                  { h: 10, label: "10d" },
-                ].map(({ h, label }) => (
-                  <label key={h} className="chip-label">
-                    <input
-                      type="checkbox"
-                      checked={selectedHorizons.includes(h)}
-                      onChange={() => toggleHorizon(h)}
-                    />{" "}
-                    {label}
-                  </label>
-                ))}
-              </div>
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="modelSelect">Prediction Method</label>
-              <select
-                id="modelSelect"
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-              >
-                <option value="all">
-                  ★ Compare ALL 29 Methods (Consensus + Leaderboard)
-                </option>
-                <optgroup label="Gradient Boosting & Tree Regressors (Continuous + Category)">
-                  <option value="xgboost">XGBoost Regressor</option>
-                  <option value="lightgbm">LightGBM Regressor</option>
-                  <option value="catboost">CatBoost Regressor</option>
-                  <option value="hist_gradient_boosting">
-                    HistGradientBoosting Regressor
-                  </option>
-                  <option value="random_forest">Random Forest Regressor</option>
-                  <option value="extra_trees">Extra Trees Regressor</option>
-                  <option value="voting_regressor">
-                    Voting Ensemble Regressor
-                  </option>
-                  <option value="mlp_regressor">
-                    MLP Neural Network Regressor
-                  </option>
-                </optgroup>
-                <optgroup label="Linear & Regularized Regressors">
-                  <option value="ridge">Ridge Regression (L2)</option>
-                  <option value="lasso">Lasso Regression (L1)</option>
-                  <option value="elastic_net">
-                    ElasticNet Regression (L1+L2)
-                  </option>
-                  <option value="linear_regression">
-                    Linear Regression (OLS)
-                  </option>
-                  <option value="bayesian_ridge">Bayesian Ridge</option>
-                  <option value="huber">Huber Robust Regressor</option>
-                  <option value="sgd_regressor">SGD Regressor</option>
-                </optgroup>
-                <optgroup label="Heuristic Baselines">
-                  <option value="momentum_baseline">
-                    Momentum Trend Baseline
-                  </option>
-                  <option value="mean_reversion_baseline">
-                    RSI/Bollinger Mean-Reversion Baseline
-                  </option>
-                  <option value="dummy">Zero Return Baseline (0%)</option>
-                </optgroup>
-                <optgroup label="Native Multi-Class Classifiers (Direct Category 1..K + Probabilities)">
-                  <option value="xgboost_clf">
-                    XGBoost Multi-Class Classifier
-                  </option>
-                  <option value="lightgbm_clf">
-                    LightGBM Multi-Class Classifier
-                  </option>
-                  <option value="catboost_clf">
-                    CatBoost Multi-Class Classifier
-                  </option>
-                  <option value="hist_gradient_boosting_clf">
-                    HistGradientBoosting Classifier
-                  </option>
-                  <option value="random_forest_clf">
-                    Random Forest Classifier
-                  </option>
-                  <option value="extra_trees_clf">Extra Trees Classifier</option>
-                  <option value="logistic_regression">
-                    Logistic Regression Classifier
-                  </option>
-                  <option value="sgd_classifier">SGD Linear Classifier</option>
-                  <option value="mlp_classifier">
-                    MLP Neural Network Classifier
-                  </option>
-                  <option value="voting_classifier">
-                    Soft-Voting Ensemble Classifier
-                  </option>
-                  <option value="dummy_classifier">
-                    Prior Dummy Classifier
-                  </option>
-                </optgroup>
-              </select>
-            </div>
-
-            <div className="btn-group">
-              <button
-                className="btn btn-primary"
-                onClick={runSingleOrSelectedPrediction}
-              >
-                Send Predict Msg
-              </button>
-              <button
-                className="btn btn-purple"
-                onClick={runCompareAllMethods}
-              >
-                Compare All Methods
-              </button>
-            </div>
+        <div className="progress-center">
+          <div className="progress-track">
+            <div
+              className={`progress-fill ${
+                progressState === "idle" ? "" : progressState
+              }`}
+              style={{ width: `${percent}%` }}
+            />
           </div>
-
-          {/* Category Thresholds Configuration */}
-          <div className="card">
-            <div className="card-header">
-              <div className="card-title">2. Category Split Thresholds</div>
-            </div>
-            <div className="form-group">
-              <label htmlFor="thresholdsInput">
-                Thresholds (Comma-separated % or Decimals)
-              </label>
-              <input
-                type="text"
-                id="thresholdsInput"
-                value={thresholdsInput}
-                onChange={(e) => {
-                  setThresholdsInput(e.target.value);
-                  setCustomCategoriesMap(undefined);
-                }}
-              />
-              <p className="muted" style={{ marginTop: "0.3rem" }}>
-                Accepts decimals (<code>-0.05, -0.02, 0.02, 0.05</code>) or
-                percentages (<code>-5, -2, 2, 5</code>).
-              </p>
-            </div>
-
-            <div className="btn-group">
-              <button
-                className="btn btn-secondary"
-                onClick={() => {
-                  setCustomCategoriesMap(undefined);
-                  addLog(
-                    "INFO",
-                    "NextJS-UI",
-                    `Previewed ${numCategories} category bins for thresholds ${JSON.stringify(
-                      parsedThresholds
-                    )}`
-                  );
-                }}
-              >
-                Preview Bins
-              </button>
-              <button className="btn btn-primary" onClick={saveThresholdsViaMqtt}>
-                Update via MQTT
-              </button>
-            </div>
-
-            <div className="category-pills">
-              {categoryBins.map((b) => (
-                <div key={b.id} className={`cat-badge ${b.cls}`}>
-                  <span>Category {b.id}</span>
-                  <span>{b.label}</span>
-                </div>
-              ))}
-            </div>
+          <div className="progress-meta">
+            <span>{elapsedSecStr}</span>
+            <span className="progress-pct">{percent}%</span>
           </div>
+        </div>
+      </div>
 
-          {/* 3. Training & Testing Dataframe Selection */}
-          <div className="card">
-            <div className="card-header">
-              <div className="card-title">
-                3. Train &amp; Test Dataframe Selection
-              </div>
+      {/* 3. Main Viewport Workspace (Switches by activePage, Zero Window Scrolling) */}
+
+      {/* ==================== PAGE 1: PREDICT & COMPARE ==================== */}
+      {activePage === "predict" && (
+        <div className="workspace workspace-split">
+          {/* Left Control Panel */}
+          <div className="panel">
+            <div className="panel-header">
+              <div className="panel-title">Prediction Controls</div>
             </div>
-
-            <div className="form-group">
-              <label htmlFor="datasetSourceSelect">
-                Select Dataframe / Dataset Source
-              </label>
-              <select
-                id="datasetSourceSelect"
-                value={datasetSource}
-                onChange={(e) => setDatasetSource(e.target.value)}
-              >
-                {availableDataframes.map((df) => (
-                  <option key={df.key} value={df.key}>
-                    {df.label}
-                  </option>
-                ))}
-              </select>
-              <p className="muted" style={{ marginTop: "0.25rem" }}>
-                Choose <strong>Whole Dataset (All Stocks)</strong> to stream and
-                train on every stock in PostgreSQL, or pick an existing Parquet
-                dataframe / subset.
-              </p>
-            </div>
-
-            {datasetSource === "database_subset" && (
-              <>
-                <div className="form-group">
-                  <label htmlFor="maxStocksTrainInput">
-                    Max Stocks Limit (Leave empty for ALL stocks)
-                  </label>
-                  <input
-                    type="number"
-                    id="maxStocksTrainInput"
-                    placeholder="e.g. 200 (or empty for all stocks)"
-                    value={maxStocksTrain}
-                    onChange={(e) => setMaxStocksTrain(e.target.value)}
-                  />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="trainTickersFilterInput">
-                    Or Specific Tickers (Comma-separated, optional)
-                  </label>
+            <div className="panel-scroll">
+              <div className="form-group">
+                <label>Ticker or Stock ID</label>
+                <div className="row-2">
                   <input
                     type="text"
-                    id="trainTickersFilterInput"
-                    placeholder="e.g. CDR.WA, PKO.WA, PZU.WA"
-                    value={trainTickersFilter}
-                    onChange={(e) => setTrainTickersFilter(e.target.value)}
+                    list="tickerList"
+                    placeholder="Ticker (e.g. CDR.WA)"
+                    value={tickerInput}
+                    onChange={(e) => setTickerInput(e.target.value)}
                   />
-                </div>
-              </>
-            )}
-
-            <div className="form-group">
-              <label htmlFor="trainingYearsSelect">
-                Walk-Forward Training Window
-              </label>
-              <select
-                id="trainingYearsSelect"
-                value={trainingYears}
-                onChange={(e) => setTrainingYears(e.target.value)}
-              >
-                <option value="1">1 Year Rolling Window</option>
-                <option value="2">2 Years Rolling Window</option>
-                <option value="3">3 Years Rolling Window (Default)</option>
-                <option value="5">5 Years Rolling Window</option>
-                <option value="0">All Available Historical Years</option>
-              </select>
-            </div>
-
-            <div className="form-group">
-              <label className="chip-label" style={{ width: "100%" }}>
-                <input
-                  type="checkbox"
-                  checked={useCustomDateSplits}
-                  onChange={(e) => setUseCustomDateSplits(e.target.checked)}
-                />{" "}
-                Customize Train / Validation / Test Date Splits
-              </label>
-            </div>
-
-            {useCustomDateSplits && (
-              <>
-                <div className="form-group">
-                  <label>Training Period (Start &rarr; End)</label>
-                  <div className="row-2">
-                    <input
-                      type="date"
-                      value={trainStartDate}
-                      onChange={(e) => setTrainStartDate(e.target.value)}
-                    />
-                    <input
-                      type="date"
-                      value={trainEndDate}
-                      onChange={(e) => setTrainEndDate(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div className="form-group">
-                  <label>Validation Period (Start &rarr; End)</label>
-                  <div className="row-2">
-                    <input
-                      type="date"
-                      value={valStartDate}
-                      onChange={(e) => setValStartDate(e.target.value)}
-                    />
-                    <input
-                      type="date"
-                      value={valEndDate}
-                      onChange={(e) => setValEndDate(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div className="form-group">
-                  <label>Held-Out Test Period (Start &rarr; End)</label>
-                  <div className="row-2">
-                    <input
-                      type="date"
-                      value={testStartDate}
-                      onChange={(e) => setTestStartDate(e.target.value)}
-                    />
-                    <input
-                      type="date"
-                      value={testEndDate}
-                      onChange={(e) => setTestEndDate(e.target.value)}
-                    />
-                  </div>
-                </div>
-              </>
-            )}
-
-            <div className="form-group">
-              <div className="checkbox-group">
-                <label className="chip-label">
                   <input
-                    type="checkbox"
-                    checked={tuneHyperparams}
-                    onChange={(e) => setTuneHyperparams(e.target.checked)}
-                  />{" "}
-                  Tune Hyperparameters
-                </label>
-                <label className="chip-label">
-                  <input
-                    type="checkbox"
-                    checked={waitForTrainCompletion}
-                    onChange={(e) =>
-                      setWaitForTrainCompletion(e.target.checked)
-                    }
-                  />{" "}
-                  Wait for Full Leaderboard Reply
-                </label>
+                    type="number"
+                    placeholder="Or Stock ID"
+                    value={stockIdInput}
+                    onChange={(e) => setStockIdInput(e.target.value)}
+                  />
+                  <datalist id="tickerList">
+                    {tickersList.map((t) => (
+                      <option key={t} value={t} />
+                    ))}
+                  </datalist>
+                </div>
               </div>
-            </div>
 
-            <button
-              className="btn btn-purple"
-              style={{ width: "100%" }}
-              onClick={triggerTraining}
-            >
-              Train &amp; Evaluate on Selected Dataframe
-            </button>
-          </div>
+              <div className="form-group">
+                <label>Horizons (Days Ahead)</label>
+                <div className="checkbox-group">
+                  {[
+                    { h: 1, label: "1d" },
+                    { h: 2, label: "2d" },
+                    { h: 3, label: "3d" },
+                    { h: 5, label: "5d" },
+                    { h: 7, label: "7d" },
+                    { h: 10, label: "10d" },
+                  ].map(({ h, label }) => (
+                    <label key={h} className="chip-label">
+                      <input
+                        type="checkbox"
+                        checked={selectedHorizons.includes(h)}
+                        onChange={() => toggleHorizon(h)}
+                      />{" "}
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </div>
 
-          {/* 4. Data Collection, Stock Prices & Indicators Pipeline */}
-          <div className="card">
-            <div className="card-header">
-              <div className="card-title">
-                4. Stocks, Prices &amp; Indicators Endpoints
+              <div className="form-group">
+                <label>Prediction Method</label>
+                <select
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                >
+                  <option value="all">★ Compare ALL 29 Methods</option>
+                  <optgroup label="Gradient Boosting & Tree Regressors">
+                    <option value="xgboost">XGBoost Regressor</option>
+                    <option value="lightgbm">LightGBM Regressor</option>
+                    <option value="catboost">CatBoost Regressor</option>
+                    <option value="hist_gradient_boosting">
+                      HistGradientBoosting
+                    </option>
+                    <option value="random_forest">Random Forest</option>
+                    <option value="extra_trees">Extra Trees</option>
+                    <option value="voting_regressor">
+                      Voting Ensemble Regressor
+                    </option>
+                    <option value="mlp_regressor">MLP Neural Net</option>
+                  </optgroup>
+                  <optgroup label="Linear & Regularized Regressors">
+                    <option value="ridge">Ridge Regression (L2)</option>
+                    <option value="lasso">Lasso Regression (L1)</option>
+                    <option value="elastic_net">ElasticNet (L1+L2)</option>
+                    <option value="linear_regression">
+                      Linear Regression (OLS)
+                    </option>
+                    <option value="bayesian_ridge">Bayesian Ridge</option>
+                    <option value="huber">Huber Robust</option>
+                    <option value="sgd_regressor">SGD Regressor</option>
+                  </optgroup>
+                  <optgroup label="Heuristic Baselines">
+                    <option value="momentum_baseline">Momentum Baseline</option>
+                    <option value="mean_reversion_baseline">
+                      Mean-Reversion Baseline
+                    </option>
+                    <option value="dummy">Zero Baseline (0%)</option>
+                  </optgroup>
+                  <optgroup label="Native Multi-Class Classifiers (1..5)">
+                    <option value="xgboost_clf">XGBoost Classifier</option>
+                    <option value="lightgbm_clf">LightGBM Classifier</option>
+                    <option value="catboost_clf">CatBoost Classifier</option>
+                    <option value="hist_gradient_boosting_clf">
+                      HistGradientBoosting Classifier
+                    </option>
+                    <option value="random_forest_clf">
+                      Random Forest Classifier
+                    </option>
+                    <option value="extra_trees_clf">
+                      Extra Trees Classifier
+                    </option>
+                    <option value="logistic_regression">
+                      Logistic Regression
+                    </option>
+                    <option value="sgd_classifier">SGD Classifier</option>
+                    <option value="mlp_classifier">MLP Classifier</option>
+                    <option value="voting_classifier">
+                      Soft-Voting Classifier
+                    </option>
+                    <option value="dummy_classifier">Dummy Classifier</option>
+                  </optgroup>
+                </select>
               </div>
-            </div>
 
-            {/* Fetch & Pull via Yfinance MQTT */}
-            <div className="form-group">
-              <label>A. Fetch Stocks &amp; Pull Prices (Yfinance MQTT)</label>
-              <div className="btn-group">
+              <div className="btn-group" style={{ marginBottom: "0.75rem" }}>
                 <button
-                  className="btn btn-primary btn-sm"
-                  onClick={() =>
-                    callStockPipelineEndpoint(
-                      "POST",
-                      "/stocks/fetch",
-                      "Fetch all missing stocks from Yfinance API"
-                    )
-                  }
+                  className="btn btn-primary"
+                  onClick={runSingleOrSelectedPrediction}
                 >
-                  POST /stocks/fetch (All)
+                  Predict Selected
                 </button>
                 <button
-                  className="btn btn-primary btn-sm"
-                  onClick={() =>
-                    callStockPipelineEndpoint(
-                      "POST",
-                      "/stocks/prices",
-                      "Pull historical prices for all stocks"
-                    )
-                  }
+                  className="btn btn-purple"
+                  onClick={runCompareAllMethods}
                 >
-                  POST /stocks/prices (All)
+                  Compare All 29
                 </button>
               </div>
-              <button
-                className="btn btn-secondary btn-sm"
-                style={{ width: "100%", marginTop: "0.45rem" }}
-                onClick={() =>
-                  callStockPipelineEndpoint(
-                    "POST",
-                    "/stocks/prices/with-records",
-                    "Pull incremental prices for stocks that already have price records"
-                  )
-                }
-              >
-                POST /stocks/prices/with-records (Incremental Pull)
-              </button>
-            </div>
 
-            {/* Single Ticker Fetch or Lookup */}
-            <div className="form-group">
-              <label>B. Single Ticker API Fetch / DB Lookup</label>
-              <div className="row-2">
-                <input
-                  type="text"
-                  list="tickerList"
-                  placeholder="Ticker (e.g. CDR.WA)"
-                  value={singleFetchTicker}
-                  onChange={(e) => setSingleFetchTicker(e.target.value)}
-                />
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    const t = singleFetchTicker.trim() || "CDR.WA";
-                    callStockPipelineEndpoint(
-                      "GET",
-                      `/stocks/${encodeURIComponent(t)}`,
-                      `Trigger MQTT fetch for ticker ${t}`
-                    );
-                  }}
-                >
-                  GET /stocks/&#123;ticker&#125;
-                </button>
-              </div>
-              <button
-                className="btn btn-secondary btn-sm"
-                style={{ width: "100%", marginTop: "0.45rem" }}
-                onClick={() => {
-                  const t = singleFetchTicker.trim() || "CDR.WA";
-                  callStockPipelineEndpoint(
-                    "GET",
-                    `/stocks/ticker/${encodeURIComponent(t)}`,
-                    `Inspect stock metadata from DB for ${t}`
-                  );
-                }}
-              >
-                GET /stocks/ticker/&#123;ticker&#125; (View DB Stock Record)
-              </button>
-            </div>
-
-            {/* Technical Indicators Calculation & Continuity */}
-            <div className="form-group">
-              <label>C. Technical Indicators &amp; Date Continuity</label>
-              <div className="btn-group">
-                <button
-                  className="btn btn-purple btn-sm"
-                  onClick={() =>
-                    triggerIndicatorCalculation("/stocks/indicators/calculate")
-                  }
-                >
-                  POST /indicators/calculate
-                </button>
-                <button
-                  className="btn btn-purple btn-sm"
-                  onClick={() =>
-                    triggerIndicatorCalculation("/stocks/prices/indicators")
-                  }
-                >
-                  POST /prices/indicators
-                </button>
-              </div>
-              <button
-                className="btn btn-secondary btn-sm"
-                style={{ width: "100%", marginTop: "0.45rem" }}
-                onClick={() =>
-                  callStockPipelineEndpoint(
-                    "GET",
-                    "/stocks/prices/indicators/continuity",
-                    "Check latest indicator date continuity across all tickers"
-                  )
-                }
-              >
-                GET /stocks/prices/indicators/continuity (All Tickers)
-              </button>
-              <div className="row-2" style={{ marginTop: "0.45rem" }}>
-                <input
-                  type="text"
-                  list="tickerList"
-                  placeholder="Ticker continuity"
-                  value={continuityTicker}
-                  onChange={(e) => setContinuityTicker(e.target.value)}
-                />
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    const t =
-                      continuityTicker.trim() ||
-                      singleFetchTicker.trim() ||
-                      "CDR.WA";
-                    callStockPipelineEndpoint(
-                      "GET",
-                      `/stocks/prices/indicators/continuity/${encodeURIComponent(
-                        t
-                      )}`,
-                      `Check indicator date continuity for ${t}`
-                    );
-                  }}
-                >
-                  Check Ticker Continuity
-                </button>
-              </div>
-            </div>
-
-            {/* Database Inspection: Stocks & Prices */}
-            <div className="form-group">
-              <label>D. Inspect Database Stocks &amp; Historical Prices</label>
-              <div className="btn-group">
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    callStockPipelineEndpoint(
-                      "GET",
-                      "/stocks",
-                      "Fetch all stocks from PostgreSQL"
-                    )
-                  }
-                >
-                  GET /stocks
-                </button>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    callStockPipelineEndpoint(
-                      "GET",
-                      "/stocks/tickers",
-                      "Fetch all stock tickers from PostgreSQL"
-                    )
-                  }
-                >
-                  GET /stocks/tickers
-                </button>
-              </div>
-              <div className="btn-group" style={{ marginTop: "0.45rem" }}>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    callStockPipelineEndpoint(
-                      "GET",
-                      "/stocks/names",
-                      "Fetch ticker -> company name map from PostgreSQL"
-                    )
-                  }
-                >
-                  GET /stocks/names
-                </button>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() =>
-                    callStockPipelineEndpoint(
-                      "GET",
-                      "/stocks/prices",
-                      "Fetch all stock prices from PostgreSQL"
-                    )
-                  }
-                >
-                  GET /stocks/prices
-                </button>
-              </div>
-              <div className="row-2" style={{ marginTop: "0.45rem" }}>
-                <input
-                  type="number"
-                  placeholder="Stock ID (e.g. 1)"
-                  value={priceLookupStockId}
-                  onChange={(e) => setPriceLookupStockId(e.target.value)}
-                />
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    const sid = priceLookupStockId.trim() || "1";
-                    callStockPipelineEndpoint(
-                      "GET",
-                      `/stocks/prices/${encodeURIComponent(sid)}`,
-                      `Fetch historical OHLCV prices for stock_id=${sid}`
-                    );
-                  }}
-                >
-                  GET /stocks/prices/&#123;id&#125;
-                </button>
-              </div>
-            </div>
-
-            {/* Danger Zone: Clear Tables */}
-            <div className="form-group" style={{ marginBottom: 0 }}>
-              <label>E. Database Table Maintenance</label>
-              <div className="btn-group">
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ borderColor: "rgba(239, 68, 68, 0.4)", color: "#fca5a5" }}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "Are you sure you want to clear all price records (DELETE /stocks/prices/clear)?"
-                      )
-                    ) {
-                      callStockPipelineEndpoint(
-                        "DELETE",
-                        "/stocks/prices/clear",
-                        "Clear all records in stock_prices table"
-                      );
-                    }
-                  }}
-                >
-                  DELETE /prices/clear
-                </button>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ borderColor: "rgba(239, 68, 68, 0.4)", color: "#fca5a5" }}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "Are you sure you want to delete all stocks (DELETE /stocks)?"
-                      )
-                    ) {
-                      callStockPipelineEndpoint(
-                        "DELETE",
-                        "/stocks",
-                        "Clear all records in stocks table"
-                      );
-                    }
-                  }}
-                >
-                  DELETE /stocks
-                </button>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label>Active Return Categories (1..{numCategories})</label>
+                <div className="category-pills">
+                  {categoryBins.map((b) => (
+                    <div key={b.id} className={`cat-badge ${b.cls}`}>
+                      <span>Cat {b.id}</span>
+                      <span>{b.label}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
-        </aside>
 
-        {/* Main Content Area */}
-        <main>
-          {/* Real-Time Progress Bar Card */}
-          <div className="progress-card">
-            <div className="progress-header">
-              <div className="progress-status-left">
-                <span
-                  className={`pulse-dot ${
-                    progressState === "running"
-                      ? "running"
-                      : progressState === "error"
-                      ? "error"
-                      : ""
+          {/* Right Results Panel */}
+          <div className="panel">
+            <div className="panel-header">
+              <div className="sub-tabs">
+                {availableHorizonKeys.map((hk) => (
+                  <button
+                    key={hk}
+                    className={`sub-tab-btn ${
+                      predictSubTab === hk ? "active" : ""
+                    }`}
+                    onClick={() => setPredictSubTab(hk)}
+                  >
+                    Day {parseInt(hk, 10)} Forecast ({hk})
+                  </button>
+                ))}
+                <button
+                  className={`sub-tab-btn ${
+                    predictSubTab === "leaderboard" ? "active" : ""
                   }`}
-                />
-                <span
-                  dangerouslySetInnerHTML={{ __html: statusHtml }}
-                />
-              </div>
-              <div className="progress-meta">
-                <span>{elapsedSecStr}</span>
-                <span className="progress-pct">{percent}%</span>
-              </div>
-            </div>
-            <div className="progress-track">
-              <div
-                className={`progress-fill ${
-                  progressState === "idle" ? "" : progressState
-                }`}
-                style={{ width: `${percent}%` }}
-              />
-            </div>
-            <div className="progress-steps">
-              <span className={getStepClass(0)}>1. Dispatch MQTT</span>
-              <span className={getStepClass(1)}>2. Load DB History</span>
-              <span className={getStepClass(2)}>
-                3. Feature &amp; Lag Engineering
-              </span>
-              <span className={getStepClass(3)}>
-                4. Model Inference / Comparison
-              </span>
-              <span className={getStepClass(4)}>5. Consensus &amp; Reply</span>
-            </div>
-          </div>
-
-          {/* Live Execution & MQTT Telemetry Log Console */}
-          <div className="log-console-card">
-            <div className="log-console-header">
-              <div className="log-console-title">
-                <span>&gt;_ Live Execution &amp; MQTT Telemetry Logs</span>
-                <span className="muted">({logs.length} events)</span>
-              </div>
-              <div
-                style={{
-                  display: "flex",
-                  gap: "0.45rem",
-                  alignItems: "center",
-                }}
-              >
-                <label
-                  className="chip-label"
-                  style={{ padding: "0.2rem 0.5rem", fontSize: "0.75rem" }}
+                  onClick={() => setPredictSubTab("leaderboard")}
                 >
-                  <input
-                    type="checkbox"
-                    checked={autoScrollLogs}
-                    onChange={(e) => setAutoScrollLogs(e.target.checked)}
-                  />{" "}
-                  Auto-scroll
-                </label>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => pollServerProgressAndLogs(true)}
-                >
-                  Sync Server Logs
-                </button>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => {
-                    setLogs([]);
-                    addLog("INFO", "NextJS-UI", "Log console cleared.");
-                  }}
-                >
-                  Clear
+                  Validation &amp; Test Leaderboard ({leaderboardRows.length})
                 </button>
               </div>
+              <span className="muted">
+                {currentStock
+                  ? `Stock ID: ${currentStock.stock_id} • Session: ${currentStock.datetime}`
+                  : "No stock loaded yet"}
+              </span>
             </div>
-            <div className="log-stream" ref={logStreamRef}>
-              {logs.map((entry) => (
-                <div key={entry.id} className="log-line">
-                  <span className="log-ts">{entry.ts}</span>
-                  <span className={`log-lvl lvl-${entry.level}`}>
-                    {entry.level}
-                  </span>
-                  <span className="log-src">[{entry.source}]</span>
-                  <span className="log-msg">{entry.message}</span>
-                </div>
-              ))}
-            </div>
-          </div>
 
-          {/* Horizon & View Tabs */}
-          <div className="tabs">
-            {availableHorizonKeys.map((hk) => (
-              <button
-                key={hk}
-                className={`tab-btn ${activeTab === hk ? "active" : ""}`}
-                onClick={() => setActiveTab(hk)}
-              >
-                Day {parseInt(hk, 10)} Forecast ({hk} Ahead)
-              </button>
-            ))}
-            <button
-              className={`tab-btn ${
-                activeTab === "leaderboard" ? "active" : ""
-              }`}
-              onClick={() => setActiveTab("leaderboard")}
-            >
-              Accuracy Leaderboard (Validation &amp; Test)
-            </button>
-            <button
-              className={`tab-btn ${activeTab === "raw" ? "active" : ""}`}
-              onClick={() => setActiveTab("raw")}
-            >
-              Raw JSON Feedback
-            </button>
-            <button
-              className={`tab-btn ${
-                activeTab === "data_inspector" ? "active" : ""
-              }`}
-              onClick={() => setActiveTab("data_inspector")}
-            >
-              Stocks / Prices / Indicators Data
-            </button>
-          </div>
-
-          {/* Horizon Prediction & Consensus View */}
-          {activeTab !== "leaderboard" &&
-            activeTab !== "raw" &&
-            activeTab !== "data_inspector" && (
-            <>
-              <div className="card">
-                <div className="card-header">
-                  <div className="card-title">
-                    Consensus &amp; Best Model Pick ({activeTab} Ahead)
-                  </div>
-                  <span className="muted">
-                    {currentStock
-                      ? `Stock ID: ${currentStock.stock_id} • Latest Session: ${currentStock.datetime}`
-                      : ""}
-                  </span>
-                </div>
-
+            {predictSubTab !== "leaderboard" ? (
+              <>
                 <div className="consensus-grid">
                   <div className="stat-box">
                     <div className="stat-label">Majority Vote Category</div>
@@ -1886,7 +1204,7 @@ export default function HomePage() {
                           )}`}
                         >
                           {consensus.majority_vote_category_label ||
-                            `Category ${consensus.majority_vote_category}`}
+                            `Cat ${consensus.majority_vote_category}`}
                         </span>
                       ) : (
                         "—"
@@ -1894,12 +1212,12 @@ export default function HomePage() {
                     </div>
                     <div className="stat-sub">
                       {currentHorizonData
-                        ? `Agreement: ${(
+                        ? `${(
                             (consensus.category_agreement_ratio || 0) * 100
-                          ).toFixed(1)}% of ${
+                          ).toFixed(0)}% agreement (${
                             currentHorizonData.methods_count
-                          } methods`
-                        : "Run prediction to view"}
+                          } methods)`
+                        : "Run prediction"}
                     </div>
                   </div>
 
@@ -1921,10 +1239,7 @@ export default function HomePage() {
                       )}
                     </div>
                     <div className="stat-sub">
-                      Median: {consensus.median_predicted_return_pct || "—"}{" "}
-                      {consensus.category_from_mean_label
-                        ? `(${consensus.category_from_mean_label})`
-                        : ""}
+                      Median: {consensus.median_predicted_return_pct || "—"}
                     </div>
                   </div>
 
@@ -1950,13 +1265,13 @@ export default function HomePage() {
                       )}
                     </div>
                     <div className="stat-sub">
-                      UP: {consensus.direction_votes?.UP || 0} methods | DOWN:{" "}
-                      {consensus.direction_votes?.DOWN || 0} methods
+                      UP: {consensus.direction_votes?.UP || 0} | DOWN:{" "}
+                      {consensus.direction_votes?.DOWN || 0}
                     </div>
                   </div>
 
                   <div className="stat-box">
-                    <div className="stat-label">Top-Ranked Model Pick</div>
+                    <div className="stat-label">Best Ranked Pick</div>
                     <div className="stat-value">
                       {consensus.best_ranked_model_pick
                         ? `${consensus.best_ranked_model_pick.model_name} (${consensus.best_ranked_model_pick.predicted_return_pct})`
@@ -1964,55 +1279,44 @@ export default function HomePage() {
                     </div>
                     <div className="stat-sub">
                       {consensus.best_ranked_model_pick
-                        ? `Category ${consensus.best_ranked_model_pick.predicted_category}: ${consensus.best_ranked_model_pick.category_label}`
+                        ? `Cat ${consensus.best_ranked_model_pick.predicted_category}: ${consensus.best_ranked_model_pick.category_label}`
                         : "—"}
                     </div>
                   </div>
                 </div>
 
-                <div>
-                  <label>Category Vote Distribution Across Methods</label>
-                  <div className="vote-bars">
-                    {categoryBins.map((b) => {
-                      const cnt =
-                        consensus.category_votes?.[`category_${b.id}`] || 0;
-                      return (
-                        <span
-                          key={b.id}
-                          className={`cat-badge ${b.cls}`}
-                          style={{ gap: "0.5rem" }}
-                        >
-                          <span>{b.label}</span>
-                          <strong>{cnt} votes</strong>
-                        </span>
-                      );
-                    })}
-                  </div>
+                <div className="vote-bars">
+                  {categoryBins.map((b) => {
+                    const cnt =
+                      consensus.category_votes?.[`category_${b.id}`] || 0;
+                    return (
+                      <span
+                        key={b.id}
+                        className={`cat-badge ${b.cls}`}
+                        style={{ gap: "0.4rem" }}
+                      >
+                        <span>{b.label}</span>
+                        <strong>{cnt}</strong>
+                      </span>
+                    );
+                  })}
                 </div>
-              </div>
 
-              <div className="card">
-                <div className="card-header">
-                  <div className="card-title">
-                    Side-by-Side Predictions by Method ({activeTab} Ahead)
-                  </div>
-                  <span className="muted">{methodsList.length} method(s)</span>
-                </div>
-                <div className="table-wrap">
+                <div className="table-scroll">
                   <table>
                     <thead>
                       <tr>
                         <th>Rank</th>
                         <th>Method</th>
                         <th>Type</th>
-                        <th>Predicted Return</th>
-                        <th>Direction</th>
-                        <th>Predicted Category</th>
-                        <th>Class Probabilities (1..K)</th>
+                        <th>Pred Return</th>
+                        <th>Dir</th>
+                        <th>Category</th>
+                        <th>Class Probabilities</th>
                         <th>Val Cat Acc</th>
                         <th>Val Dir Acc</th>
                         <th>Val MAE</th>
-                        <th>Val Macro F1</th>
+                        <th>Val F1</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2023,9 +1327,8 @@ export default function HomePage() {
                             className="muted"
                             style={{ textAlign: "center", padding: "2rem" }}
                           >
-                            No prediction results loaded yet. Use the controls on
-                            the left to send an MQTT prediction or comparison
-                            request.
+                            Click &quot;Predict Selected&quot; or &quot;Compare
+                            All 29&quot; on the left to view predictions.
                           </td>
                         </tr>
                       ) : (
@@ -2043,19 +1346,17 @@ export default function HomePage() {
                           );
 
                           let probaNode: React.ReactNode = (
-                            <span className="muted">Derived from return</span>
+                            <span className="muted">Derived</span>
                           );
                           if (m.category_probabilities) {
-                            probaNode = Object.entries(
-                              m.category_probabilities
-                            )
+                            probaNode = Object.entries(m.category_probabilities)
                               .map(
                                 ([k, v]) =>
-                                  `C${k.replace("category_", "")}: ${(
+                                  `C${k.replace("category_", "")}:${(
                                     Number(v) * 100
                                   ).toFixed(0)}%`
                               )
-                              .join(" • ");
+                              .join(" ");
                           }
 
                           return (
@@ -2065,7 +1366,6 @@ export default function HomePage() {
                               </td>
                               <td>
                                 <strong>{m.model_name}</strong>
-                                <div className="muted">{m.model_key}</div>
                               </td>
                               <td>
                                 <span
@@ -2073,14 +1373,11 @@ export default function HomePage() {
                                     isReg ? "type-reg" : "type-clf"
                                   }`}
                                 >
-                                  {m.model_type}
+                                  {isReg ? "REG" : "CLF"}
                                 </span>
                               </td>
                               <td className={retClass}>
-                                {m.predicted_return_pct}{" "}
-                                <span className="muted">
-                                  ({Number(m.predicted_return).toFixed(4)})
-                                </span>
+                                {m.predicted_return_pct}
                               </td>
                               <td className={dirClass}>
                                 {m.predicted_direction}
@@ -2090,7 +1387,7 @@ export default function HomePage() {
                                   {m.category_label}
                                 </span>
                               </td>
-                              <td style={{ fontSize: "0.76rem" }}>
+                              <td style={{ fontSize: "0.71rem" }}>
                                 {probaNode}
                               </td>
                               <td>{fmtPct(m.val_category_accuracy)}</td>
@@ -2104,19 +1401,9 @@ export default function HomePage() {
                     </tbody>
                   </table>
                 </div>
-              </div>
-            </>
-          )}
-
-          {/* Leaderboard Tab */}
-          {activeTab === "leaderboard" && (
-            <div className="card">
-              <div className="card-header">
-                <div className="card-title">
-                  Walk-Forward Validation &amp; Test Accuracy Leaderboard
-                </div>
-              </div>
-              <div className="table-wrap">
+              </>
+            ) : (
+              <div className="table-scroll">
                 <table>
                   <thead>
                     <tr>
@@ -2124,9 +1411,9 @@ export default function HomePage() {
                       <th>Method</th>
                       <th>Type</th>
                       <th>Horizon</th>
-                      <th>Selection Score</th>
+                      <th>Score</th>
                       <th>Val Cat Acc</th>
-                      <th>Val ±1 Cat Acc</th>
+                      <th>Val ±1 Acc</th>
                       <th>Val Macro F1</th>
                       <th>Val Kappa</th>
                       <th>Val Dir Acc</th>
@@ -2141,10 +1428,10 @@ export default function HomePage() {
                         <td
                           colSpan={13}
                           className="muted"
-                          style={{ textAlign: "center", padding: "1.5rem" }}
+                          style={{ textAlign: "center", padding: "2rem" }}
                         >
-                          Run &quot;Compare All Methods&quot; first to populate
-                          the leaderboard.
+                          Run &quot;Compare All 29&quot; or complete a training
+                          run to view the accuracy leaderboard.
                         </td>
                       </tr>
                     ) : (
@@ -2156,8 +1443,7 @@ export default function HomePage() {
                               <strong>#{r.rank || i + 1}</strong>
                             </td>
                             <td>
-                              <strong>{r.model_name}</strong>{" "}
-                              <span className="muted">({r.model_key})</span>
+                              <strong>{r.model_name}</strong>
                             </td>
                             <td>
                               <span
@@ -2165,7 +1451,7 @@ export default function HomePage() {
                                   isReg ? "type-reg" : "type-clf"
                                 }`}
                               >
-                                {r.model_type}
+                                {isReg ? "REG" : "CLF"}
                               </span>
                             </td>
                             <td>
@@ -2193,45 +1479,595 @@ export default function HomePage() {
                   </tbody>
                 </table>
               </div>
-            </div>
-          )}
+            )}
+          </div>
+        </div>
+      )}
 
-          {/* Raw JSON Tab */}
-          {activeTab === "raw" && (
-            <div className="card">
-              <div className="card-header">
-                <div className="card-title">
-                  Raw MQTT Response Payload (from <code>model/result</code>)
+      {/* ==================== PAGE 2: TRAIN, SPLITS & CATEGORIES ==================== */}
+      {activePage === "train" && (
+        <div className="workspace workspace-split-wide">
+          {/* Left: Category Thresholds Config */}
+          <div className="panel">
+            <div className="panel-header">
+              <div className="panel-title">Return Category Thresholds</div>
+            </div>
+            <div className="panel-scroll">
+              <div className="form-group">
+                <label>Thresholds (Comma-separated % or Decimals)</label>
+                <input
+                  type="text"
+                  value={thresholdsInput}
+                  onChange={(e) => {
+                    setThresholdsInput(e.target.value);
+                    setCustomCategoriesMap(undefined);
+                  }}
+                />
+                <p className="muted" style={{ marginTop: "0.25rem" }}>
+                  Decimals (<code>-0.05, -0.02, 0.02, 0.05</code>) or % (
+                  <code>-5, -2, 2, 5</code>).
+                </p>
+              </div>
+
+              <div className="btn-group" style={{ marginBottom: "0.75rem" }}>
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => setCustomCategoriesMap(undefined)}
+                >
+                  Preview Bins
+                </button>
+                <button
+                  className="btn btn-primary"
+                  onClick={saveThresholdsViaMqtt}
+                >
+                  Save via MQTT
+                </button>
+              </div>
+
+              <div className="category-pills">
+                {categoryBins.map((b) => (
+                  <div key={b.id} className={`cat-badge ${b.cls}`}>
+                    <span>Category {b.id}</span>
+                    <span>{b.label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Dataframe & Date Split Selection */}
+          <div className="panel">
+            <div className="panel-header">
+              <div className="panel-title">
+                Train &amp; Test Dataframe Selection
+              </div>
+              <button className="btn btn-purple" onClick={triggerTraining}>
+                Train All Models on Selected Dataframe
+              </button>
+            </div>
+
+            <div className="panel-scroll">
+              <div className="row-2">
+                <div className="form-group">
+                  <label>Select Dataframe / Dataset Source</label>
+                  <select
+                    value={datasetSource}
+                    onChange={(e) => setDatasetSource(e.target.value)}
+                  >
+                    {availableDataframes.map((df) => (
+                      <option key={df.key} value={df.key}>
+                        {df.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label>Walk-Forward Training Window</label>
+                  <select
+                    value={trainingYears}
+                    onChange={(e) => setTrainingYears(e.target.value)}
+                  >
+                    <option value="1">1 Year Rolling Window</option>
+                    <option value="2">2 Years Rolling Window</option>
+                    <option value="3">3 Years Rolling Window (Default)</option>
+                    <option value="5">5 Years Rolling Window</option>
+                    <option value="0">All Available Historical Years</option>
+                  </select>
                 </div>
               </div>
-              <pre className="json-viewer">
+
+              {datasetSource === "database_subset" && (
+                <div className="row-2">
+                  <div className="form-group">
+                    <label>Max Stocks Limit (Empty = ALL Stocks)</label>
+                    <input
+                      type="number"
+                      placeholder="e.g. 200"
+                      value={maxStocksTrain}
+                      onChange={(e) => setMaxStocksTrain(e.target.value)}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>Or Specific Tickers (Comma-separated)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. CDR.WA, PKO.WA"
+                      value={trainTickersFilter}
+                      onChange={(e) => setTrainTickersFilter(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="form-group">
+                <div className="checkbox-group">
+                  <label className="chip-label">
+                    <input
+                      type="checkbox"
+                      checked={useCustomDateSplits}
+                      onChange={(e) => setUseCustomDateSplits(e.target.checked)}
+                    />{" "}
+                    Customize Train / Validation / Test Date Splits
+                  </label>
+                  <label className="chip-label">
+                    <input
+                      type="checkbox"
+                      checked={tuneHyperparams}
+                      onChange={(e) => setTuneHyperparams(e.target.checked)}
+                    />{" "}
+                    Tune Hyperparameters
+                  </label>
+                  <label className="chip-label">
+                    <input
+                      type="checkbox"
+                      checked={waitForTrainCompletion}
+                      onChange={(e) =>
+                        setWaitForTrainCompletion(e.target.checked)
+                      }
+                    />{" "}
+                    Wait for Full Leaderboard Reply
+                  </label>
+                </div>
+              </div>
+
+              {useCustomDateSplits && (
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(3, 1fr)",
+                    gap: "0.65rem",
+                    marginTop: "0.5rem",
+                  }}
+                >
+                  <div className="stat-box">
+                    <label>Training Period</label>
+                    <input
+                      type="date"
+                      value={trainStartDate}
+                      onChange={(e) => setTrainStartDate(e.target.value)}
+                      style={{ marginBottom: "0.4rem" }}
+                    />
+                    <input
+                      type="date"
+                      value={trainEndDate}
+                      onChange={(e) => setTrainEndDate(e.target.value)}
+                    />
+                  </div>
+                  <div className="stat-box">
+                    <label>Validation Period</label>
+                    <input
+                      type="date"
+                      value={valStartDate}
+                      onChange={(e) => setValStartDate(e.target.value)}
+                      style={{ marginBottom: "0.4rem" }}
+                    />
+                    <input
+                      type="date"
+                      value={valEndDate}
+                      onChange={(e) => setValEndDate(e.target.value)}
+                    />
+                  </div>
+                  <div className="stat-box">
+                    <label>Held-Out Test Period</label>
+                    <input
+                      type="date"
+                      value={testStartDate}
+                      onChange={(e) => setTestStartDate(e.target.value)}
+                      style={{ marginBottom: "0.4rem" }}
+                    />
+                    <input
+                      type="date"
+                      value={testEndDate}
+                      onChange={(e) => setTestEndDate(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== PAGE 3: STOCKS, PRICES & INDICATORS ==================== */}
+      {activePage === "data" && (
+        <div className="workspace workspace-split-wide">
+          <div className="panel">
+            <div className="panel-header">
+              <div className="panel-title">
+                Stocks, Prices &amp; Indicators Endpoints
+              </div>
+            </div>
+            <div className="panel-scroll">
+              <div className="form-group">
+                <label>A. Fetch Stocks &amp; Pull Prices (Yfinance MQTT)</label>
+                <div className="btn-group">
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={() =>
+                      callStockPipelineEndpoint(
+                        "POST",
+                        "/stocks/fetch",
+                        "Fetch all missing stocks from Yfinance API"
+                      )
+                    }
+                  >
+                    POST /stocks/fetch
+                  </button>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={() =>
+                      callStockPipelineEndpoint(
+                        "POST",
+                        "/stocks/prices",
+                        "Pull historical prices for all stocks"
+                      )
+                    }
+                  >
+                    POST /stocks/prices
+                  </button>
+                </div>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  style={{ width: "100%", marginTop: "0.4rem" }}
+                  onClick={() =>
+                    callStockPipelineEndpoint(
+                      "POST",
+                      "/stocks/prices/with-records",
+                      "Incremental price pull for stocks with records"
+                    )
+                  }
+                >
+                  POST /stocks/prices/with-records
+                </button>
+              </div>
+
+              <div className="form-group">
+                <label>B. Single Ticker Fetch / DB Record Lookup</label>
+                <div className="row-2">
+                  <input
+                    type="text"
+                    list="tickerList"
+                    placeholder="Ticker (e.g. CDR.WA)"
+                    value={singleFetchTicker}
+                    onChange={(e) => setSingleFetchTicker(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const t =
+                        singleFetchTicker.trim() ||
+                        tickerInput.trim() ||
+                        "CDR.WA";
+                      callStockPipelineEndpoint(
+                        "GET",
+                        `/stocks/${encodeURIComponent(t)}`,
+                        `Trigger MQTT fetch for ${t}`
+                      );
+                    }}
+                  >
+                    GET /stocks/&#123;ticker&#125;
+                  </button>
+                </div>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  style={{ width: "100%", marginTop: "0.4rem" }}
+                  onClick={() => {
+                    const t =
+                      singleFetchTicker.trim() ||
+                      tickerInput.trim() ||
+                      "CDR.WA";
+                    callStockPipelineEndpoint(
+                      "GET",
+                      `/stocks/ticker/${encodeURIComponent(t)}`,
+                      `Inspect DB stock record for ${t}`
+                    );
+                  }}
+                >
+                  GET /stocks/ticker/&#123;ticker&#125; (View DB Record)
+                </button>
+              </div>
+
+              <div className="form-group">
+                <label>C. Technical Indicators &amp; Continuity</label>
+                <div className="btn-group">
+                  <button
+                    className="btn btn-purple btn-sm"
+                    onClick={() =>
+                      triggerIndicatorCalculation(
+                        "/stocks/indicators/calculate"
+                      )
+                    }
+                  >
+                    POST /indicators/calculate
+                  </button>
+                  <button
+                    className="btn btn-purple btn-sm"
+                    onClick={() =>
+                      triggerIndicatorCalculation("/stocks/prices/indicators")
+                    }
+                  >
+                    POST /prices/indicators
+                  </button>
+                </div>
+                <div className="row-2" style={{ marginTop: "0.4rem" }}>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      callStockPipelineEndpoint(
+                        "GET",
+                        "/stocks/prices/indicators/continuity",
+                        "Check date continuity for all tickers"
+                      )
+                    }
+                  >
+                    GET /continuity (All)
+                  </button>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const t =
+                        continuityTicker.trim() ||
+                        singleFetchTicker.trim() ||
+                        tickerInput.trim() ||
+                        "CDR.WA";
+                      callStockPipelineEndpoint(
+                        "GET",
+                        `/stocks/prices/indicators/continuity/${encodeURIComponent(
+                          t
+                        )}`,
+                        `Check continuity for ${t}`
+                      );
+                    }}
+                  >
+                    GET /continuity/&#123;ticker&#125;
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label>D. Inspect Database Tables</label>
+                <div className="btn-group">
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      callStockPipelineEndpoint(
+                        "GET",
+                        "/stocks",
+                        "Fetch all stocks from DB"
+                      )
+                    }
+                  >
+                    GET /stocks
+                  </button>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      callStockPipelineEndpoint(
+                        "GET",
+                        "/stocks/tickers",
+                        "Fetch all tickers from DB"
+                      )
+                    }
+                  >
+                    GET /stocks/tickers
+                  </button>
+                </div>
+                <div className="btn-group" style={{ marginTop: "0.4rem" }}>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      callStockPipelineEndpoint(
+                        "GET",
+                        "/stocks/names",
+                        "Fetch ticker -> company name map"
+                      )
+                    }
+                  >
+                    GET /stocks/names
+                  </button>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      const sid = priceLookupStockId.trim() || "1";
+                      callStockPipelineEndpoint(
+                        "GET",
+                        `/stocks/prices/${encodeURIComponent(sid)}`,
+                        `Fetch historical prices for stock_id=${sid}`
+                      );
+                    }}
+                  >
+                    GET /prices/&#123;stockId&#125;
+                  </button>
+                </div>
+                <div className="row-2" style={{ marginTop: "0.4rem" }}>
+                  <input
+                    type="number"
+                    placeholder="Stock ID for /prices/{id}"
+                    value={priceLookupStockId}
+                    onChange={(e) => setPriceLookupStockId(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      callStockPipelineEndpoint(
+                        "GET",
+                        "/stocks/prices",
+                        "Fetch all stock prices from DB"
+                      )
+                    }
+                  >
+                    GET /stocks/prices (All)
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label>E. Table Maintenance</label>
+                <div className="btn-group">
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    style={{
+                      borderColor: "rgba(239, 68, 68, 0.4)",
+                      color: "#fca5a5",
+                    }}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          "Clear all price records (DELETE /stocks/prices/clear)?"
+                        )
+                      ) {
+                        callStockPipelineEndpoint(
+                          "DELETE",
+                          "/stocks/prices/clear",
+                          "Clear stock_prices table"
+                        );
+                      }
+                    }}
+                  >
+                    DELETE /prices/clear
+                  </button>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    style={{
+                      borderColor: "rgba(239, 68, 68, 0.4)",
+                      color: "#fca5a5",
+                    }}
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          "Delete all stocks (DELETE /stocks)?"
+                        )
+                      ) {
+                        callStockPipelineEndpoint(
+                          "DELETE",
+                          "/stocks",
+                          "Clear stocks table"
+                        );
+                      }
+                    }}
+                  >
+                    DELETE /stocks
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Data Inspector Output */}
+          <div className="panel">
+            <div className="panel-header">
+              <div className="panel-title">{dataInspectorTitle}</div>
+              <span className="muted">
+                {Array.isArray(dataInspectorPayload)
+                  ? `${dataInspectorPayload.length} record(s)`
+                  : dataInspectorPayload &&
+                    typeof dataInspectorPayload === "object"
+                  ? `${Object.keys(dataInspectorPayload).length} key(s)`
+                  : ""}
+              </span>
+            </div>
+            <pre className="json-viewer-full">
+              {dataInspectorPayload !== null
+                ? JSON.stringify(dataInspectorPayload, null, 2)
+                : "Click any endpoint button on the left to inspect database records or trigger data pulls."}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== PAGE 4: LIVE LOGS & RAW JSON ==================== */}
+      {activePage === "logs" && (
+        <div className="workspace workspace-single">
+          <div className="panel">
+            <div className="panel-header">
+              <div className="sub-tabs">
+                <button
+                  className={`sub-tab-btn ${
+                    logsSubTab === "logs" ? "active" : ""
+                  }`}
+                  onClick={() => setLogsSubTab("logs")}
+                >
+                  &gt;_ Live Execution &amp; MQTT Telemetry Logs ({logs.length})
+                </button>
+                <button
+                  className={`sub-tab-btn ${
+                    logsSubTab === "json" ? "active" : ""
+                  }`}
+                  onClick={() => setLogsSubTab("json")}
+                >
+                  Raw MQTT Response JSON (model/result)
+                </button>
+              </div>
+
+              <div style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
+                <label className="chip-label">
+                  <input
+                    type="checkbox"
+                    checked={autoScrollLogs}
+                    onChange={(e) => setAutoScrollLogs(e.target.checked)}
+                  />{" "}
+                  Auto-scroll
+                </label>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => pollServerProgressAndLogs(true)}
+                >
+                  Sync Server Logs
+                </button>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setLogs([]);
+                    addLog("INFO", "NextJS-UI", "Log console cleared.");
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            {logsSubTab === "logs" ? (
+              <div className="log-stream-full" ref={logStreamRef}>
+                {logs.map((entry) => (
+                  <div key={entry.id} className="log-line">
+                    <span className="log-ts">{entry.ts}</span>
+                    <span className={`log-lvl lvl-${entry.level}`}>
+                      {entry.level}
+                    </span>
+                    <span className="log-src">[{entry.source}]</span>
+                    <span className="log-msg">{entry.message}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <pre className="json-viewer-full">
                 {JSON.stringify(latestResponse || {}, null, 2)}
               </pre>
-            </div>
-          )}
-
-          {/* Stocks / Prices / Indicators Data Inspector Tab */}
-          {activeTab === "data_inspector" && (
-            <div className="card">
-              <div className="card-header">
-                <div className="card-title">{dataInspectorTitle}</div>
-                <span className="muted">
-                  {Array.isArray(dataInspectorPayload)
-                    ? `${dataInspectorPayload.length} record(s)`
-                    : dataInspectorPayload && typeof dataInspectorPayload === "object"
-                    ? `${Object.keys(dataInspectorPayload).length} key(s)`
-                    : ""}
-                </span>
-              </div>
-              <pre className="json-viewer">
-                {dataInspectorPayload !== null
-                  ? JSON.stringify(dataInspectorPayload, null, 2)
-                  : "Use card '4. Stocks, Prices & Indicators Endpoints' on the left to query or trigger any stock, price, or indicator endpoint."}
-              </pre>
-            </div>
-          )}
-        </main>
-      </div>
-    </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
