@@ -158,7 +158,29 @@ class ModelMqttWorker:
             "available_classification_models": self.settings.classification_models,
         }
 
-    def _handle_compare(self, req: Dict[str, Any], force_all: bool = True) -> Dict[str, Any]:
+    def _emit_progress(
+        self,
+        request_id: str,
+        action: str,
+        percent: int,
+        message: str,
+        status: str = "running",
+    ) -> None:
+        prog_topic = getattr(self.settings.mqtt, "progress_topic", "model/progress")
+        event = {
+            "request_id": request_id,
+            "action": action,
+            "status": status,
+            "percent": int(max(0, min(100, percent))),
+            "message": message,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            self.publish_json(prog_topic, event)
+        except Exception:
+            pass
+
+    def _handle_compare(self, req: Dict[str, Any], force_all: bool = True, req_id: str = "req") -> Dict[str, Any]:
         stock_ids = self._resolve_stock_ids(req)
         horizons = self._resolve_horizons(req)
         thresholds = self._resolve_thresholds(req)
@@ -174,6 +196,9 @@ class ModelMqttWorker:
             m_str = str(model_param).lower().strip()
             model_keys = ["all"] if m_str in ("all", "*", "compare") else [m_str]
 
+        action_name = "compare" if (model_keys == ["all"] or len(model_keys or []) > 1) else "predict"
+        prog_cb = lambda pct, msg: self._emit_progress(req_id, action_name, pct, msg)
+
         if self.raw_df_provider is not None:
             raw_df = self.raw_df_provider(stock_ids)
             comparison = self.comparator.predict_and_compare_from_dataframe(
@@ -183,6 +208,7 @@ class ModelMqttWorker:
                 thresholds=thresholds,
                 include_metrics=include_metrics,
                 fit_missing_on_the_fly=bool(req.get("fit_missing_on_the_fly", True)),
+                progress_callback=prog_cb,
             )
         else:
             comparison = self.comparator.predict_and_compare_for_stocks(
@@ -194,22 +220,22 @@ class ModelMqttWorker:
                 include_metrics=include_metrics,
                 fit_missing_on_the_fly=bool(req.get("fit_missing_on_the_fly", True)),
                 loader=self.loader,
+                progress_callback=prog_cb,
             )
 
-        action_name = "compare" if (model_keys == ["all"] or len(model_keys or []) > 1) else "predict"
         return {
             "action": action_name,
             "requested_models": model_keys,
             **comparison,
         }
 
-    def _handle_predict(self, req: Dict[str, Any]) -> Dict[str, Any]:
+    def _handle_predict(self, req: Dict[str, Any], req_id: str = "req") -> Dict[str, Any]:
         model_param = req.get("models") or req.get("model") or req.get("model_key")
         # If user requests model="all" or multiple models on model/predict, run full comparison
         if isinstance(model_param, (list, tuple)) or (
             isinstance(model_param, str) and model_param.lower().strip() in ("all", "*", "compare")
         ):
-            return self._handle_compare(req, force_all=False)
+            return self._handle_compare(req, force_all=False, req_id=req_id)
 
         chosen_model = (
             str(model_param).lower().strip()
@@ -217,12 +243,12 @@ class ModelMqttWorker:
             else str(self.settings.model.get("type", "ridge")).lower().strip()
         )
         req_with_model = {**req, "model": chosen_model}
-        res = self._handle_compare(req_with_model, force_all=False)
+        res = self._handle_compare(req_with_model, force_all=False, req_id=req_id)
         res["action"] = "predict"
         res["selected_model"] = chosen_model
         return res
 
-    def _handle_train(self, req: Dict[str, Any]) -> Dict[str, Any]:
+    def _handle_train(self, req: Dict[str, Any], req_id: str = "req") -> Dict[str, Any]:
         horizons = self._resolve_horizons(req)
         thresholds = self._resolve_thresholds(req)
         max_stocks = req.get("max_stocks", self.settings.data.max_stocks)
@@ -231,6 +257,7 @@ class ModelMqttWorker:
         include_classifiers = bool(req.get("include_classification_models", True))
 
         self.settings.classification.update_thresholds(thresholds)
+        self._emit_progress(req_id, "train", 5, f"Starting walk-forward training across horizons {horizons}...")
 
         if self.train_callback is not None:
             train_res = self.train_callback(
@@ -251,12 +278,14 @@ class ModelMqttWorker:
         from src.main import run_training_pipeline
 
         summary_by_horizon: Dict[str, Any] = {}
-        for h in horizons:
+        for idx, h in enumerate(horizons, start=1):
+            pct_start = 10 + int(((idx - 1) / max(1, len(horizons))) * 80)
+            self._emit_progress(req_id, "train", pct_start, f"Training & validating all models for horizon {h}d ({idx}/{len(horizons)})...")
             out = run_training_pipeline(
                 max_stocks=int(max_stocks) if max_stocks is not None else None,
                 horizon=int(h),
                 tune=tune,
-                reuse_parquet=reuse_parquet,
+                reuse_parquet=reuse_parquet or (idx > 1),
                 thresholds=thresholds,
                 include_classification_models=include_classifiers,
                 save_all_models=True,
@@ -270,6 +299,13 @@ class ModelMqttWorker:
                 "models_evaluated": len(out["all_results"]),
                 "leaderboard": lb_df.to_dict(orient="records") if not lb_df.empty else [],
             }
+            pct_end = 10 + int((idx / max(1, len(horizons))) * 85)
+            self._emit_progress(
+                req_id,
+                "train",
+                pct_end,
+                f"Completed horizon {h}d: best model is {best['model_name']} ({len(out['all_results'])} methods evaluated).",
+            )
 
         return {
             "action": "train",
@@ -300,33 +336,52 @@ class ModelMqttWorker:
             sub_map = self.settings.mqtt.subscribe_topics
             action = str(req.get("action", "")).lower().strip()
 
+            self._emit_progress(req_id, action or topic, 2, f"Received MQTT request on '{topic}' (request_id={req_id})")
+
             if topic == sub_map.get("config", "model/config") or action == "config":
                 body = self._handle_config(req)
             elif topic == sub_map.get("compare", "model/compare") or action == "compare":
-                body = self._handle_compare(req, force_all=False)
+                body = self._handle_compare(req, force_all=False, req_id=req_id)
             elif topic == sub_map.get("train", "model/train") or action == "train":
-                body = self._handle_train(req)
+                body = self._handle_train(req, req_id=req_id)
             elif topic == sub_map.get("predict", "model/predict") or action in ("predict", ""):
-                body = self._handle_predict(req)
+                body = self._handle_predict(req, req_id=req_id)
             else:
                 raise ValueError(f"Unsupported MQTT topic '{topic}' or action '{action}'.")
+
+            elapsed = round(time.perf_counter() - t0, 4)
+            self._emit_progress(
+                req_id,
+                str(body.get("action", action or topic)),
+                100,
+                f"Finished '{body.get('action', topic)}' in {elapsed:.2f}s. Publishing result to '{reply_topic}'.",
+                status="completed",
+            )
 
             response: Dict[str, Any] = {
                 "request_id": req_id,
                 "status": "ok",
                 "topic": topic,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
-                "elapsed_sec": round(time.perf_counter() - t0, 4),
+                "elapsed_sec": elapsed,
                 **body,
             }
         except Exception as exc:
             logger.exception("Error handling MQTT message on topic '%s'", topic)
+            elapsed = round(time.perf_counter() - t0, 4)
+            self._emit_progress(
+                req_id,
+                topic,
+                100,
+                f"Error on '{topic}': {exc}",
+                status="error",
+            )
             response = {
                 "request_id": req_id,
                 "status": "error",
                 "topic": topic,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
-                "elapsed_sec": round(time.perf_counter() - t0, 4),
+                "elapsed_sec": elapsed,
                 "error": str(exc),
             }
 

@@ -42,7 +42,8 @@ public class MqttConfig {
                         "stock",
                         "price",
                         MqttTopics.INDICATOR_RESULT,
-                        MqttTopics.MODEL_RESULT
+                        MqttTopics.MODEL_RESULT,
+                        MqttTopics.MODEL_PROGRESS
                 );
 
         adapter.setCompletionTimeout(5000);

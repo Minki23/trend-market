@@ -107,6 +107,7 @@ class MqttConfig:
         }
     )
     publish_topic: str = "model/result"
+    progress_topic: str = "model/progress"
 
 
 @dataclass
@@ -309,6 +310,7 @@ def load_settings(config_path: Optional[Path] = None) -> Settings:
         port=mqtt_port,
         subscribe_topics=sub_topics,
         publish_topic=mqtt_raw.get("publish_topic", "model/result"),
+        progress_topic=mqtt_raw.get("progress_topic", "model/progress"),
     )
 
     features_raw = expanded.get("features", {})

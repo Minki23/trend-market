@@ -18,4 +18,5 @@ public final class MqttTopics {
     public static final String MODEL_TRAIN = "model/train";
     public static final String MODEL_CONFIG = "model/config";
     public static final String MODEL_RESULT = "model/result";
+    public static final String MODEL_PROGRESS = "model/progress";
 }

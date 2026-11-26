@@ -73,6 +73,10 @@ public class MqttMessageHandler {
                 modelPredictionService.handleResult(payload);
             }
 
+            if (MqttTopics.MODEL_PROGRESS.equals(topic)) {
+                modelPredictionService.handleProgress(payload);
+            }
+
         } catch (JsonProcessingException e) {
 
             logger.error(

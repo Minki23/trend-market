@@ -387,5 +387,7 @@ def test_end_to_end_2d_training_classification_comparison_and_mqtt(tmp_path: Pat
     )
     assert resp_cfg["status"] == "ok"
     assert resp_cfg["classification"]["thresholds"] == [-0.04, -0.01, 0.01, 0.04]
-    assert len(published_messages) == 3
-    assert all(t == "model/result" for t, _ in published_messages)
+    result_msgs = [(t, m) for t, m in published_messages if t == "model/result"]
+    progress_msgs = [(t, m) for t, m in published_messages if t == "model/progress"]
+    assert len(result_msgs) == 3
+    assert len(progress_msgs) >= 3

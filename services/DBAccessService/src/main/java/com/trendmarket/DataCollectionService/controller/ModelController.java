@@ -139,4 +139,9 @@ public class ModelController {
     public ResponseEntity<Map<String, Object>> getLatestResult() {
         return ResponseEntity.ok(modelPredictionService.getLatestResult());
     }
+
+    @GetMapping("/progress")
+    public ResponseEntity<Map<String, Object>> getProgressAndLogs() {
+        return ResponseEntity.ok(modelPredictionService.getProgressAndLogs());
+    }
 }

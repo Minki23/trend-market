@@ -430,6 +430,7 @@ class MultiModelComparator:
         thresholds: Optional[Sequence[float]] = None,
         include_metrics: bool = True,
         fit_missing_on_the_fly: bool = True,
+        progress_callback: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Run one, several, or ALL prediction methods across one or multiple horizons (default [1, 2])
         on `raw_history_df`, returning per-stock predictions, consensus summary, and model leaderboard metrics.
@@ -448,6 +449,12 @@ class MultiModelComparator:
                 "stocks": [],
                 "leaderboard": {},
             }
+
+        if progress_callback is not None:
+            progress_callback(
+                8,
+                f"Engineering technical, lag, and return features for {raw_history_df['stock_id'].nunique()} stock(s)...",
+            )
 
         # Engineer features once without target removal so the latest row of each stock is preserved
         processed_latest_all = self.builder.process_dataframe(
@@ -485,11 +492,22 @@ class MultiModelComparator:
         per_horizon_preds: Dict[int, List[pd.DataFrame]] = {h: [] for h in eff_horizons}
         leaderboard_by_horizon: Dict[str, List[Dict[str, Any]]] = {}
 
+        total_steps = max(1, len(eff_horizons) * len(target_keys))
+        done_steps = 0
+
         for h in eff_horizons:
             persisted_map = self.discover_persisted_models(horizon=h)
             h_leaderboard: List[Dict[str, Any]] = []
 
             for m_key in target_keys:
+                done_steps += 1
+                pct = min(94, 12 + int((done_steps / total_steps) * 80))
+                if progress_callback is not None:
+                    mode_tag = "persisted" if m_key in persisted_map else "on-the-fly"
+                    progress_callback(
+                        pct,
+                        f"[{done_steps}/{total_steps}] Running method '{MODEL_DISPLAY_NAMES.get(m_key, m_key)}' ({mode_tag}) for horizon {h}d...",
+                    )
                 try:
                     if m_key in persisted_map:
                         predictor = StockPredictor(
@@ -710,11 +728,14 @@ class MultiModelComparator:
         fit_missing_on_the_fly: bool = True,
         loader: Optional[DataLoader] = None,
         lookback_days: int = 180,
+        progress_callback: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Load recent history from PostgreSQL for `stock_ids` and execute single-model or all-models comparison."""
         own_loader = loader is None
         data_loader = loader or DataLoader(settings=self.settings)
         try:
+            if progress_callback is not None:
+                progress_callback(3, f"Loading historical prices and indicators from PostgreSQL for stock_ids={stock_ids}...")
             if stock_ids is None:
                 stock_ids = data_loader.get_available_stock_ids(
                     start_date="2025-01-01",
@@ -735,6 +756,7 @@ class MultiModelComparator:
                 thresholds=thresholds,
                 include_metrics=include_metrics,
                 fit_missing_on_the_fly=fit_missing_on_the_fly,
+                progress_callback=progress_callback,
             )
         finally:
             if own_loader:

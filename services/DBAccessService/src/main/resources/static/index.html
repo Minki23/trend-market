@@ -87,11 +87,11 @@
     }
 
     .container {
-      max-width: 1480px;
+      max-width: 1520px;
       margin: 1.5rem auto;
       padding: 0 1.5rem;
       display: grid;
-      grid-template-columns: 370px 1fr;
+      grid-template-columns: 380px 1fr;
       gap: 1.5rem;
     }
 
@@ -239,8 +239,9 @@
       border-color: var(--accent);
     }
 
-    .btn-block {
-      width: 100%;
+    .btn-sm {
+      padding: 0.3rem 0.65rem;
+      font-size: 0.75rem;
     }
 
     .btn-group {
@@ -284,21 +285,204 @@
       font-weight: 700;
     }
 
-    .status-banner {
-      padding: 0.75rem 1rem;
-      border-radius: 0.5rem;
-      margin-bottom: 1rem;
-      font-size: 0.86rem;
+    /* Progress Bar & Status Card */
+    .progress-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1.15rem;
+    }
+
+    .progress-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      background: var(--bg-input);
-      border: 1px solid var(--border);
+      gap: 0.75rem;
+      margin-bottom: 0.55rem;
+      flex-wrap: wrap;
     }
 
-    .status-ok { border-left: 4px solid var(--green); }
-    .status-err { border-left: 4px solid var(--red); }
-    .status-loading { border-left: 4px solid var(--accent); }
+    .progress-status-left {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      font-size: 0.88rem;
+    }
+
+    .pulse-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--green);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .pulse-dot.running {
+      background: var(--accent);
+      box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7);
+      animation: pulseAnim 1.3s infinite;
+    }
+
+    .pulse-dot.error {
+      background: var(--red);
+    }
+
+    @keyframes pulseAnim {
+      0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.7); }
+      70% { box-shadow: 0 0 0 8px rgba(56, 189, 248, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+    }
+
+    .progress-meta {
+      display: flex;
+      align-items: center;
+      gap: 0.85rem;
+      font-size: 0.82rem;
+      color: var(--text-secondary);
+      font-family: 'JetBrains Mono', Consolas, monospace;
+    }
+
+    .progress-pct {
+      font-weight: 700;
+      color: var(--accent);
+      font-size: 0.92rem;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 11px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8 0%, #6366f1 55%, #a855f7 100%);
+      border-radius: 999px;
+      transition: width 0.28s ease;
+    }
+
+    .progress-fill.running {
+      background-size: 200% 100%;
+      animation: shimmerBar 1.8s linear infinite;
+    }
+
+    .progress-fill.completed {
+      background: linear-gradient(90deg, #22c55e, #10b981);
+    }
+
+    .progress-fill.error {
+      background: linear-gradient(90deg, #ef4444, #f97316);
+    }
+
+    @keyframes shimmerBar {
+      0% { background-position: 100% 0; }
+      100% { background-position: -100% 0; }
+    }
+
+    .progress-steps {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 0.5rem;
+      font-size: 0.73rem;
+      color: var(--text-secondary);
+    }
+
+    .step-item.active {
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .step-item.done {
+      color: var(--green);
+      font-weight: 600;
+    }
+
+    /* Live Terminal Activity Log Console */
+    .log-console-card {
+      background: #080c14;
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 0.9rem 1.1rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .log-console-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 0.55rem;
+      margin-bottom: 0.55rem;
+      border-bottom: 1px solid #1a2438;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .log-console-title {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: #cbd5e1;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-family: 'JetBrains Mono', Consolas, monospace;
+    }
+
+    .log-stream {
+      height: 190px;
+      overflow-y: auto;
+      font-family: 'JetBrains Mono', Consolas, monospace;
+      font-size: 0.77rem;
+      line-height: 1.55;
+      padding-right: 0.4rem;
+    }
+
+    .log-line {
+      padding: 0.15rem 0.35rem;
+      border-radius: 0.25rem;
+      display: flex;
+      gap: 0.55rem;
+      align-items: baseline;
+      border-bottom: 1px solid rgba(35, 47, 70, 0.25);
+    }
+
+    .log-line:hover {
+      background: rgba(255, 255, 255, 0.03);
+    }
+
+    .log-ts {
+      color: #64748b;
+      flex-shrink: 0;
+    }
+
+    .log-src {
+      color: #818cf8;
+      font-weight: 600;
+      flex-shrink: 0;
+      min-width: 105px;
+    }
+
+    .log-lvl {
+      font-weight: 700;
+      flex-shrink: 0;
+      min-width: 58px;
+    }
+
+    .lvl-INFO { color: #38bdf8; }
+    .lvl-SUCCESS { color: #22c55e; }
+    .lvl-WARN { color: #eab308; }
+    .lvl-ERROR { color: #ef4444; }
+
+    .log-msg {
+      color: #e2e8f0;
+      word-break: break-word;
+    }
 
     .tabs {
       display: flex;
@@ -565,9 +749,46 @@
 
     <!-- Main Feedback & Comparison Area -->
     <main>
-      <div id="statusBanner" class="status-banner status-ok">
-        <span id="statusText">Ready. Select a stock and click <strong>Send Predict Msg</strong> or <strong>Compare All Methods</strong>.</span>
-        <span id="elapsedBadge" class="muted"></span>
+      <!-- Real-Time Progress Bar Card -->
+      <div class="progress-card">
+        <div class="progress-header">
+          <div class="progress-status-left">
+            <span id="pulseDot" class="pulse-dot"></span>
+            <span id="statusText">Ready. Select a stock and click <strong>Send Predict Msg</strong> or <strong>Compare All Methods</strong>.</span>
+          </div>
+          <div class="progress-meta">
+            <span id="liveTimerBadge">0.0s</span>
+            <span id="progressPctBadge" class="progress-pct">0%</span>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div id="progressBarFill" class="progress-fill" style="width: 0%;"></div>
+        </div>
+        <div class="progress-steps">
+          <span id="step1" class="step-item">1. Dispatch MQTT</span>
+          <span id="step2" class="step-item">2. Load DB History</span>
+          <span id="step3" class="step-item">3. Feature &amp; Lag Engineering</span>
+          <span id="step4" class="step-item">4. Model Inference / Comparison</span>
+          <span id="step5" class="step-item">5. Consensus &amp; Reply</span>
+        </div>
+      </div>
+
+      <!-- Live Activity & MQTT Log Console -->
+      <div class="log-console-card">
+        <div class="log-console-header">
+          <div class="log-console-title">
+            <span>&gt;_ Live Execution &amp; MQTT Telemetry Logs</span>
+            <span class="muted" id="logCountBadge">(0 events)</span>
+          </div>
+          <div style="display: flex; gap: 0.45rem; align-items: center;">
+            <label class="chip-label" style="padding: 0.2rem 0.5rem; font-size: 0.75rem;">
+              <input type="checkbox" id="autoScrollLogs" checked /> Auto-scroll
+            </label>
+            <button class="btn btn-secondary btn-sm" onclick="pollServerProgressAndLogs(true)">Sync Server Logs</button>
+            <button class="btn btn-secondary btn-sm" onclick="clearLogs()">Clear</button>
+          </div>
+        </div>
+        <div class="log-stream" id="logStream"></div>
       </div>
 
       <!-- Horizon & View Tabs -->
@@ -688,6 +909,176 @@
   <script>
     let latestResponse = null;
     let activeTab = '2d';
+    let currentPercent = 0;
+    let timerInterval = null;
+    let progressSimInterval = null;
+    let pollServerInterval = null;
+    let opStartTime = null;
+    let totalLogEvents = 0;
+    let seenServerLogSeqs = new Set();
+
+    const MODEL_KEYS_LIST = [
+      'dummy', 'momentum_baseline', 'mean_reversion_baseline',
+      'linear_regression', 'ridge', 'lasso', 'elastic_net', 'bayesian_ridge', 'huber', 'sgd_regressor',
+      'random_forest', 'extra_trees', 'hist_gradient_boosting', 'xgboost', 'lightgbm', 'catboost',
+      'mlp_regressor', 'voting_regressor',
+      'dummy_classifier', 'logistic_regression', 'sgd_classifier',
+      'random_forest_clf', 'extra_trees_clf', 'hist_gradient_boosting_clf',
+      'xgboost_clf', 'lightgbm_clf', 'catboost_clf', 'mlp_classifier', 'voting_classifier'
+    ];
+
+    function formatTimeNow() {
+      const now = new Date();
+      return now.toTimeString().split(' ')[0] + '.' + String(now.getMilliseconds()).padStart(3, '0');
+    }
+
+    function addLog(level, source, message) {
+      const stream = document.getElementById('logStream');
+      if (!stream) return;
+      totalLogEvents++;
+      document.getElementById('logCountBadge').textContent = `(${totalLogEvents} events)`;
+
+      const line = document.createElement('div');
+      line.className = 'log-line';
+      line.innerHTML = `
+        <span class="log-ts">${formatTimeNow()}</span>
+        <span class="log-lvl lvl-${level}">${level}</span>
+        <span class="log-src">[${source}]</span>
+        <span class="log-msg">${message}</span>
+      `;
+      stream.appendChild(line);
+
+      const autoScroll = document.getElementById('autoScrollLogs');
+      if (!autoScroll || autoScroll.checked) {
+        stream.scrollTop = stream.scrollHeight;
+      }
+    }
+
+    function clearLogs() {
+      document.getElementById('logStream').innerHTML = '';
+      totalLogEvents = 0;
+      document.getElementById('logCountBadge').textContent = '(0 events)';
+      addLog('INFO', 'UI-Console', 'Log console cleared.');
+    }
+
+    function updateProgressBar(percent, message, state = 'running') {
+      currentPercent = Math.max(0, Math.min(100, Math.round(percent)));
+      const fill = document.getElementById('progressBarFill');
+      const pctBadge = document.getElementById('progressPctBadge');
+      const dot = document.getElementById('pulseDot');
+
+      fill.style.width = `${currentPercent}%`;
+      fill.className = `progress-fill ${state}`;
+      pctBadge.textContent = `${currentPercent}%`;
+
+      dot.className = `pulse-dot ${state === 'running' ? 'running' : (state === 'error' ? 'error' : '')}`;
+      if (message) {
+        document.getElementById('statusText').innerHTML = message;
+      }
+
+      // Highlight pipeline stage checkpoints
+      const thresholds = [2, 15, 30, 50, 98];
+      for (let i = 1; i <= 5; i++) {
+        const el = document.getElementById(`step${i}`);
+        if (!el) continue;
+        if (currentPercent >= 100 || currentPercent > thresholds[i - 1] + 20) {
+          el.className = 'step-item done';
+        } else if (currentPercent >= thresholds[i - 1]) {
+          el.className = 'step-item active';
+        } else {
+          el.className = 'step-item';
+        }
+      }
+    }
+
+    function startOperationProgress(actionTitle, targetMethods, horizons) {
+      stopOperationProgress(false);
+      opStartTime = performance.now();
+      updateProgressBar(4, `${actionTitle} — Publishing MQTT message...`, 'running');
+
+      timerInterval = setInterval(() => {
+        if (!opStartTime) return;
+        const elapsed = ((performance.now() - opStartTime) / 1000).toFixed(1);
+        document.getElementById('liveTimerBadge').textContent = `${elapsed}s`;
+      }, 100);
+
+      // Poll backend /models/progress if available, and run staged telemetry simulation so progress bar moves smoothly
+      pollServerInterval = setInterval(() => pollServerProgressAndLogs(false), 750);
+
+      let simStep = 0;
+      const isCompare = targetMethods === 'all' || (Array.isArray(targetMethods) && targetMethods.length > 1);
+      const methodsToTrace = isCompare ? MODEL_KEYS_LIST : [targetMethods];
+      const totalSteps = methodsToTrace.length * horizons.length + 3;
+
+      progressSimInterval = setInterval(() => {
+        simStep++;
+        if (currentPercent >= 93) return;
+
+        if (simStep === 1) {
+          updateProgressBar(14, 'Waiting for ModelService to query PostgreSQL price & indicator history...', 'running');
+          addLog('INFO', 'ModelService', `Querying PostgreSQL historical prices & technical indicators for horizons ${JSON.stringify(horizons)}...`);
+        } else if (simStep === 2) {
+          updateProgressBar(26, 'Engineering return, volatility, technical & lag features...', 'running');
+          addLog('INFO', 'FeatureBuilder', 'Computing return windows, rolling volatility, RSI/MACD/Bollinger ratios, and lag features (1..20d)...');
+        } else {
+          const mIdx = simStep - 3;
+          if (mIdx < methodsToTrace.length) {
+            const mKey = methodsToTrace[mIdx];
+            const pct = Math.min(92, 28 + Math.round(((mIdx + 1) / methodsToTrace.length) * 64));
+            updateProgressBar(
+              pct,
+              `Running inference & category assignment [${mIdx + 1}/${methodsToTrace.length}]: <code>${mKey}</code> across horizons ${horizons.map(h => h + 'd').join(', ')}...`,
+              'running'
+            );
+            if (!isCompare || mIdx % 3 === 0 || mIdx === methodsToTrace.length - 1) {
+              addLog('INFO', 'ModelRunner', `[${mIdx + 1}/${methodsToTrace.length}] Evaluating '${mKey}' for horizons ${horizons.map(h => h + 'd').join(', ')}...`);
+            }
+          }
+        }
+      }, isCompare ? 240 : 320);
+    }
+
+    function stopOperationProgress(success = true, finalMsg = '', serverElapsed = null) {
+      if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+      if (progressSimInterval) { clearInterval(progressSimInterval); progressSimInterval = null; }
+      if (pollServerInterval) { clearInterval(pollServerInterval); pollServerInterval = null; }
+
+      if (opStartTime) {
+        const elapsed = serverElapsed !== null && serverElapsed !== undefined
+          ? Number(serverElapsed).toFixed(2)
+          : ((performance.now() - opStartTime) / 1000).toFixed(2);
+        document.getElementById('liveTimerBadge').textContent = `${elapsed}s`;
+      }
+      opStartTime = null;
+      if (finalMsg) {
+        updateProgressBar(100, finalMsg, success ? 'completed' : 'error');
+      }
+    }
+
+    async function pollServerProgressAndLogs(manual = false) {
+      try {
+        const resp = await fetch('/models/progress');
+        if (!resp.ok) {
+          if (manual) addLog('WARN', 'ServerSync', 'Endpoint /models/progress not available on running container.');
+          return;
+        }
+        const data = await resp.json();
+        if (data.logs && Array.isArray(data.logs)) {
+          for (const entry of data.logs) {
+            if (entry.seq && !seenServerLogSeqs.has(entry.seq)) {
+              seenServerLogSeqs.add(entry.seq);
+              addLog(entry.level || 'INFO', entry.source || 'Server', entry.message || '');
+            }
+          }
+        }
+        if (data.progress && typeof data.progress.percent === 'number') {
+          const p = data.progress;
+          if (p.status === 'running' && p.percent > currentPercent) {
+            updateProgressBar(p.percent, p.message || 'Processing...', 'running');
+          }
+        }
+      } catch (_) {}
+    }
 
     function parseThresholdsInput() {
       const raw = document.getElementById('thresholdsInput').value.trim();
@@ -742,13 +1133,6 @@
       }
     }
 
-    function setStatus(message, type = 'ok', elapsed = '') {
-      const banner = document.getElementById('statusBanner');
-      banner.className = `status-banner status-${type}`;
-      document.getElementById('statusText').innerHTML = message;
-      document.getElementById('elapsedBadge').textContent = elapsed ? `Elapsed: ${elapsed}s` : '';
-    }
-
     function buildRequestPayload(overrideModel = null) {
       const stockIdVal = document.getElementById('stockIdInput').value.trim();
       const tickerVal = document.getElementById('tickerInput').value.trim();
@@ -777,7 +1161,10 @@
         return runCompareAllMethods();
       }
       const payload = buildRequestPayload(selectedModel);
-      setStatus(`Sending MQTT request to <code>model/predict</code> (method=<strong>${selectedModel}</strong>, horizons=${JSON.stringify(payload.horizons)})...`, 'loading');
+      const targetLabel = payload.ticker ? `ticker=${payload.ticker}` : `stock_id=${payload.stock_id}`;
+      addLog('INFO', 'HTTP-Out', `POST /models/predict -> MQTT topic 'model/predict' (${targetLabel}, model='${selectedModel}', horizons=${JSON.stringify(payload.horizons)}, thresholds=${JSON.stringify(payload.thresholds)})`);
+      startOperationProgress(`Predicting with <strong>${selectedModel}</strong>`, selectedModel, payload.horizons);
+
       try {
         const resp = await fetch('/models/predict', {
           method: 'POST',
@@ -787,13 +1174,17 @@
         const data = await resp.json();
         handleApiResponse(data);
       } catch (err) {
-        setStatus(`Request failed: ${err.message}`, 'err');
+        addLog('ERROR', 'HTTP-Err', `POST /models/predict failed: ${err.message}`);
+        stopOperationProgress(false, `Request failed: ${err.message}`);
       }
     }
 
     async function runCompareAllMethods() {
       const payload = buildRequestPayload('all');
-      setStatus(`Sending MQTT request to <code>model/compare</code> across ALL 29 methods for horizons ${JSON.stringify(payload.horizons)}...`, 'loading');
+      const targetLabel = payload.ticker ? `ticker=${payload.ticker}` : `stock_id=${payload.stock_id}`;
+      addLog('INFO', 'HTTP-Out', `POST /models/compare -> MQTT topic 'model/compare' (${targetLabel}, ALL 29 methods, horizons=${JSON.stringify(payload.horizons)})`);
+      startOperationProgress('Comparing ALL 29 Regression & Classification Methods', 'all', payload.horizons);
+
       try {
         const resp = await fetch('/models/compare', {
           method: 'POST',
@@ -803,14 +1194,17 @@
         const data = await resp.json();
         handleApiResponse(data);
       } catch (err) {
-        setStatus(`Comparison request failed: ${err.message}`, 'err');
+        addLog('ERROR', 'HTTP-Err', `POST /models/compare failed: ${err.message}`);
+        stopOperationProgress(false, `Comparison request failed: ${err.message}`);
       }
     }
 
     async function saveThresholdsViaMqtt() {
       const thresholds = parseThresholdsInput();
       const horizons = getSelectedHorizons();
-      setStatus(`Publishing new category thresholds <code>${JSON.stringify(thresholds)}</code> to <code>model/config</code>...`, 'loading');
+      addLog('INFO', 'HTTP-Out', `POST /models/config -> MQTT topic 'model/config' (thresholds=${JSON.stringify(thresholds)}, persist=true)`);
+      startOperationProgress('Updating Category Thresholds via MQTT', 'config', horizons);
+
       try {
         const resp = await fetch('/models/config', {
           method: 'POST',
@@ -821,17 +1215,21 @@
         document.getElementById('rawJsonViewer').textContent = JSON.stringify(data, null, 2);
         if (data.status === 'ok' && data.classification) {
           previewCategoriesLocal(data.classification.categories);
-          setStatus(`Updated category thresholds via MQTT (${data.classification.num_categories} categories).`, 'ok', data.elapsed_sec);
+          addLog('SUCCESS', 'MQTT-In', `Thresholds updated on ModelService: ${JSON.stringify(data.classification.thresholds)} (${data.classification.num_categories} categories)`);
+          stopOperationProgress(true, `Updated category thresholds via MQTT (${data.classification.num_categories} categories).`, data.elapsed_sec);
         } else {
-          setStatus(`MQTT response (${data.status || 'info'}): ${data.error || data.message || 'Check raw JSON'}`, data.status === 'ok' ? 'ok' : 'err');
+          addLog('ERROR', 'MQTT-In', `Config update error: ${data.error || data.message || JSON.stringify(data)}`);
+          stopOperationProgress(false, `MQTT response (${data.status || 'info'}): ${data.error || data.message || 'Check raw JSON'}`, data.elapsed_sec);
         }
       } catch (err) {
-        setStatus(`Failed to update thresholds: ${err.message}`, 'err');
+        addLog('ERROR', 'HTTP-Err', `Failed to update thresholds: ${err.message}`);
+        stopOperationProgress(false, `Failed to update thresholds: ${err.message}`);
       }
     }
 
     async function loadConfig() {
-      setStatus('Querying active ModelService configuration via MQTT (<code>model/config</code>)...', 'loading');
+      addLog('INFO', 'HTTP-Out', `GET /models/config -> Querying active ModelService configuration via MQTT...`);
+      startOperationProgress('Loading ModelService Configuration', 'config', [1, 2]);
       try {
         const resp = await fetch('/models/config');
         const data = await resp.json();
@@ -839,33 +1237,42 @@
         if (data.status === 'ok' && data.classification) {
           document.getElementById('thresholdsInput').value = data.classification.thresholds.join(', ');
           previewCategoriesLocal(data.classification.categories);
-          setStatus(`Loaded configuration from ModelService (default horizon=${data.default_horizon}d, ${data.classification.num_categories} categories).`, 'ok', data.elapsed_sec);
+          const regCount = (data.available_regression_models || []).length;
+          const clfCount = (data.available_classification_models || []).length;
+          addLog('SUCCESS', 'MQTT-In', `Loaded config (default_horizon=${data.default_horizon}d, ${regCount} regression models, ${clfCount} classification models, thresholds=${JSON.stringify(data.classification.thresholds)})`);
+          stopOperationProgress(true, `Loaded configuration from ModelService (default horizon=${data.default_horizon}d, ${data.classification.num_categories} categories).`, data.elapsed_sec);
         } else {
-          setStatus(`ModelService config status: ${data.status || 'unknown'} — ${data.message || data.error || ''}`, 'err');
+          addLog('WARN', 'MQTT-In', `Config response status=${data.status}: ${data.message || data.error || ''}`);
+          stopOperationProgress(false, `ModelService config status: ${data.status || 'unknown'} — ${data.message || data.error || ''}`);
         }
       } catch (err) {
-        setStatus(`Could not reach DBAccessService /models/config: ${err.message}`, 'err');
+        addLog('ERROR', 'HTTP-Err', `Could not reach DBAccessService /models/config: ${err.message}`);
+        stopOperationProgress(false, `Could not reach DBAccessService /models/config: ${err.message}`);
       }
     }
 
     async function fetchLatestResult() {
+      addLog('INFO', 'HTTP-Out', 'GET /models/result/latest -> Fetching most recent cached MQTT reply...');
       try {
         const resp = await fetch('/models/result/latest');
         const data = await resp.json();
         if (data && Object.keys(data).length > 0) {
+          addLog('SUCCESS', 'Cache', `Loaded cached result (request_id=${data.request_id}, action=${data.action})`);
           handleApiResponse(data);
         } else {
-          setStatus('No cached MQTT result in DBAccessService yet.', 'ok');
+          addLog('INFO', 'Cache', 'No cached MQTT result in DBAccessService yet.');
+          updateProgressBar(0, 'No cached MQTT result in DBAccessService yet.', 'completed');
         }
       } catch (err) {
-        setStatus(`Error fetching latest result: ${err.message}`, 'err');
+        addLog('ERROR', 'HTTP-Err', `Error fetching latest result: ${err.message}`);
       }
     }
 
     async function triggerTraining() {
       const horizons = getSelectedHorizons();
       const thresholds = parseThresholdsInput();
-      setStatus(`Dispatching MQTT training job to <code>model/train</code> for horizons ${JSON.stringify(horizons)}...`, 'loading');
+      addLog('INFO', 'HTTP-Out', `POST /models/train -> Dispatching walk-forward training job to MQTT 'model/train' for horizons=${JSON.stringify(horizons)}...`);
+      startOperationProgress(`Dispatching Training Job for Horizons ${JSON.stringify(horizons)}`, 'all', horizons);
       try {
         const resp = await fetch('/models/train?waitForCompletion=false', {
           method: 'POST',
@@ -874,20 +1281,25 @@
         });
         const data = await resp.json();
         document.getElementById('rawJsonViewer').textContent = JSON.stringify(data, null, 2);
-        setStatus(`Training request sent (${data.status}): ${data.message || 'ModelService is training in background.'}`, 'ok');
+        addLog('SUCCESS', 'MQTT-Out', `Training job accepted (request_id=${data.request_id}): ${data.message}`);
+        stopOperationProgress(true, `Training request dispatched (${data.status}): ${data.message || 'ModelService is training in background.'}`);
       } catch (err) {
-        setStatus(`Failed to dispatch training: ${err.message}`, 'err');
+        addLog('ERROR', 'HTTP-Err', `Failed to dispatch training: ${err.message}`);
+        stopOperationProgress(false, `Failed to dispatch training: ${err.message}`);
       }
     }
 
     async function triggerIndicatorCalculation() {
-      setStatus('Triggering technical indicator calculation in DBAccessService (<code>POST /stocks/indicators/calculate</code>)...', 'loading');
+      addLog('INFO', 'HTTP-Out', 'POST /stocks/indicators/calculate -> Starting technical indicator calculation across stocks...');
+      updateProgressBar(35, 'Triggering technical indicator calculation in DBAccessService...', 'running');
       try {
         const resp = await fetch('/stocks/indicators/calculate', { method: 'POST' });
         const data = await resp.json();
-        setStatus(`Indicator calculation: <strong>${data.status}</strong> — ${data.message}`, 'ok');
+        addLog('SUCCESS', 'IndicatorSvc', `Indicator calculation status='${data.status}': ${data.message}`);
+        updateProgressBar(100, `Indicator calculation: <strong>${data.status}</strong> — ${data.message}`, 'completed');
       } catch (err) {
-        setStatus(`Indicator trigger failed: ${err.message}`, 'err');
+        addLog('ERROR', 'IndicatorSvc', `Indicator trigger failed: ${err.message}`);
+        updateProgressBar(100, `Indicator trigger failed: ${err.message}`, 'error');
       }
     }
 
@@ -898,6 +1310,7 @@
         const tickers = await resp.json();
         const dl = document.getElementById('tickerList');
         dl.innerHTML = tickers.slice(0, 500).map(t => `<option value="${t}"></option>`).join('');
+        addLog('INFO', 'DBAccessService', `Loaded ${tickers.length} stock tickers from PostgreSQL for autocomplete.`);
       } catch (_) {}
     }
 
@@ -906,13 +1319,35 @@
       document.getElementById('rawJsonViewer').textContent = JSON.stringify(data, null, 2);
 
       if (data.status !== 'ok') {
-        setStatus(`MQTT Status: <strong>${data.status || 'error'}</strong> — ${data.error || data.message || 'Check Raw JSON tab'}`, 'err', data.elapsed_sec);
+        addLog('ERROR', 'MQTT-In', `Response status='${data.status}' (request_id=${data.request_id}): ${data.error || data.message || 'Unknown error'}`);
+        stopOperationProgress(
+          false,
+          `MQTT Status: <strong>${data.status || 'error'}</strong> — ${data.error || data.message || 'Check Raw JSON tab'}`,
+          data.elapsed_sec
+        );
         return;
       }
 
       if (data.thresholds) {
         document.getElementById('thresholdsInput').value = data.thresholds.join(', ');
         previewCategoriesLocal(data.categories);
+      }
+
+      // Log detailed breakdown of predictions received per stock & horizon
+      if (data.stocks && data.stocks.length > 0) {
+        for (const s of data.stocks) {
+          const hKeys = Object.keys(s.horizons || {});
+          for (const hk of hKeys) {
+            const hInfo = s.horizons[hk];
+            const c = hInfo.consensus || {};
+            const best = c.best_ranked_model_pick;
+            addLog(
+              'SUCCESS',
+              `Result-${hk}`,
+              `stock_id=${s.stock_id} (${s.datetime}) | Methods=${hInfo.methods_count} | Majority Category=${c.majority_vote_category_label} (${((c.category_agreement_ratio || 0) * 100).toFixed(0)}% agree) | Mean Return=${c.mean_predicted_return_pct} | Best Pick=${best ? best.model_name + ' (' + best.predicted_return_pct + ', Cat ' + best.predicted_category + ')' : 'N/A'}`
+            );
+          }
+        }
       }
 
       const availableHorizons = (data.horizons || [1, 2]).map(h => `${h}d`);
@@ -922,9 +1357,9 @@
         activeTab = availableHorizons.includes('2d') ? '2d' : availableHorizons[0];
       }
 
-      setStatus(
-        `Received MQTT response (<code>${data.action}</code>, request_id=<code>${data.request_id}</code>) for ${data.stocks ? data.stocks.length : 0} stock(s).`,
-        'ok',
+      stopOperationProgress(
+        true,
+        `Completed <code>${data.action}</code> (request_id=<code>${data.request_id}</code>) for ${data.stocks ? data.stocks.length : 0} stock(s) in ${data.elapsed_sec || 0}s.`,
         data.elapsed_sec
       );
       renderCurrentTab();
@@ -1107,8 +1542,10 @@
     }
 
     // Initialize UI on page load
+    addLog('INFO', 'UI-Console', 'TrendMarket Prediction & Comparison Console initialized.');
     previewCategoriesLocal();
     loadTickersAutocomplete();
+    pollServerProgressAndLogs(false);
   </script>
 </body>
 </html>
