@@ -11,12 +11,13 @@ import pyarrow.parquet as pq
 from src.config.settings import Settings, load_settings, logger
 from src.data.loader import DataLoader
 from src.data.validation import DataValidator, sort_stock_data
+from src.features.classification import assign_categories, normalize_thresholds
 from src.features.lag_features import DEFAULT_LAG_COLUMNS, DEFAULT_LAGS, add_lag_features
 from src.features.returns import DEFAULT_RETURN_WINDOWS, add_return_features
 from src.features.technical import add_all_technical_features
 from src.features.volatility import DEFAULT_VOLATILITY_WINDOWS, add_volatility_features
 
-ALLOWED_HORIZONS: tuple[int, ...] = (1, 3, 5, 7, 10)
+ALLOWED_HORIZONS: tuple[int, ...] = (1, 2, 3, 5, 7, 10)
 
 NON_FEATURE_COLUMNS = {
     "indicator_id",
@@ -30,10 +31,14 @@ NON_FEATURE_COLUMNS = {
 
 def generate_target(
     df: pd.DataFrame,
-    horizon: int = 7,
+    horizon: int = 2,
     price_col: str = "close",
+    thresholds: Optional[Sequence[float]] = None,
+    include_category: bool = True,
 ) -> pd.DataFrame:
-    """Compute forward return target_{horizon}d = close[t + horizon] / close[t] - 1 per stock_id."""
+    """Compute forward return target_{horizon}d = close[t + horizon] / close[t] - 1 per stock_id,
+    and optionally target_cat_{horizon}d (1-based category IDs based on return thresholds).
+    """
     if horizon <= 0:
         raise ValueError(f"Target horizon must be positive, got {horizon}.")
     if df.empty or price_col not in df.columns:
@@ -44,6 +49,17 @@ def generate_target(
     future_close = grouped_close.shift(-int(horizon))
     target_col = f"target_{int(horizon)}d"
     out[target_col] = np.where(out[price_col] > 0, (future_close / out[price_col]) - 1.0, np.nan)
+
+    if include_category:
+        cat_col = f"target_cat_{int(horizon)}d"
+        valid_mask = out[target_col].notna()
+        cats = np.full(len(out), np.nan, dtype=np.float32)
+        if valid_mask.any():
+            cats[valid_mask.to_numpy()] = assign_categories(
+                out.loc[valid_mask, target_col].to_numpy(),
+                thresholds=thresholds,
+            ).astype(np.float32)
+        out[cat_col] = cats
     return out
 
 
@@ -85,7 +101,7 @@ def get_feature_columns(df: pd.DataFrame) -> List[str]:
 
 
 class DatasetBuilder:
-    """Builds feature-engineered ML dataset with configurable horizon and lookback."""
+    """Builds feature-engineered ML dataset with configurable horizon(s), category binning, and lookback."""
 
     def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings or load_settings()
@@ -94,25 +110,40 @@ class DatasetBuilder:
         self,
         df: pd.DataFrame,
         horizon: Optional[int] = None,
+        horizons: Optional[Sequence[int]] = None,
         lookback: Optional[int] = None,
         lags: Optional[Sequence[int]] = None,
+        thresholds: Optional[Sequence[float]] = None,
         drop_incomplete: bool = True,
         require_target: bool = True,
         validate_input: bool = True,
     ) -> pd.DataFrame:
-        """Run sorting, feature engineering, lag generation, target generation, and NaN removal."""
+        """Run sorting, feature engineering, lag generation, target & category generation, and NaN removal."""
         t0 = time.perf_counter()
         eff_horizon = int(horizon if horizon is not None else self.settings.target.horizon)
+        if horizons is not None:
+            eff_horizons = sorted({int(h) for h in horizons})
+        elif horizon is not None:
+            eff_horizons = [eff_horizon]
+        else:
+            eff_horizons = sorted(set(self.settings.target.default_horizons) | {eff_horizon})
+        if eff_horizon not in eff_horizons:
+            eff_horizons = sorted(set(eff_horizons) | {eff_horizon})
+
         eff_lookback = int(lookback if lookback is not None else self.settings.features.lookback)
         eff_lags = list(lags if lags is not None else self.settings.features.lags)
+        eff_thresholds = normalize_thresholds(
+            thresholds if thresholds is not None else self.settings.classification.thresholds
+        )
 
+        max_h = max(eff_horizons) if eff_horizons else eff_horizon
         if validate_input:
-            validator = DataValidator(min_history_rows=max(eff_lookback + eff_horizon + 5, 30))
+            validator = DataValidator(min_history_rows=max(eff_lookback + max_h + 5, 30))
             work = validator.validate(df)
         else:
             work = sort_stock_data(df)
 
-        ret_windows = sorted(set(DEFAULT_RETURN_WINDOWS) | ({eff_lookback} if eff_lookback > 0 else set()))
+        ret_windows = sorted(set(DEFAULT_RETURN_WINDOWS) | {1, 2} | ({eff_lookback} if eff_lookback > 0 else set()))
         vol_windows = sorted(set(DEFAULT_VOLATILITY_WINDOWS) | ({eff_lookback} if eff_lookback > 1 else set()))
 
         work = add_return_features(work, windows=ret_windows)
@@ -127,7 +158,13 @@ class DatasetBuilder:
         )
 
         if require_target:
-            work = generate_target(work, horizon=eff_horizon)
+            for h in eff_horizons:
+                work = generate_target(
+                    work,
+                    horizon=h,
+                    thresholds=eff_thresholds,
+                    include_category=True,
+                )
 
         feature_cols = get_feature_columns(work)
         work[feature_cols] = work[feature_cols].replace([np.inf, -np.inf], np.nan)
@@ -136,8 +173,11 @@ class DatasetBuilder:
         if drop_incomplete:
             required_cols = list(feature_cols)
             target_col = f"target_{eff_horizon}d"
-            if require_target and target_col in work.columns:
-                required_cols.append(target_col)
+            if require_target:
+                for h in eff_horizons:
+                    tc = f"target_{h}d"
+                    if tc in work.columns:
+                        required_cols.append(tc)
             work = work.dropna(subset=required_cols)
             if validate_input and require_target and target_col in work.columns:
                 valid_ret_mask = (work[target_col].abs() <= 5.0) & (work["return_1d"].abs() <= 5.0)
@@ -146,9 +186,13 @@ class DatasetBuilder:
 
         # Downcast float64 features & targets to float32 to halve RAM footprint on large datasets (Point 47)
         float_cols = [c for c in feature_cols if c in work.columns]
-        target_col = f"target_{eff_horizon}d"
-        if target_col in work.columns:
-            float_cols.append(target_col)
+        for h in eff_horizons:
+            tc = f"target_{h}d"
+            tcc = f"target_cat_{h}d"
+            if tc in work.columns:
+                float_cols.append(tc)
+            if tcc in work.columns:
+                float_cols.append(tcc)
         work[float_cols] = work[float_cols].astype(np.float32)
         if "stock_id" in work.columns:
             work["stock_id"] = work["stock_id"].astype(np.int32)
@@ -156,9 +200,10 @@ class DatasetBuilder:
         removed = before_drop - len(work)
         elapsed = time.perf_counter() - t0
         logger.info(
-            "Feature engineering completed in %.2fs | Features: %d | Removed incomplete rows: %s | Final rows: %s",
+            "Feature engineering completed in %.2fs | Features: %d | Horizons: %s | Removed incomplete rows: %s | Final rows: %s",
             elapsed,
             len(feature_cols),
+            eff_horizons,
             f"{removed:,}",
             f"{len(work):,}",
         )
@@ -173,7 +218,9 @@ class DatasetBuilder:
         max_stocks: Optional[int] = None,
         batch_size: Optional[int] = None,
         horizon: Optional[int] = None,
+        horizons: Optional[Sequence[int]] = None,
         lookback: Optional[int] = None,
+        thresholds: Optional[Sequence[float]] = None,
         output_dir: Optional[Path] = None,
     ) -> Dict[str, object]:
         """Stream stock batches from PostgreSQL, engineer features per batch, and write directly to
@@ -238,7 +285,9 @@ class DatasetBuilder:
                 proc_chunk = self.process_dataframe(
                     raw_chunk,
                     horizon=horizon,
+                    horizons=horizons,
                     lookback=lookback,
+                    thresholds=thresholds,
                     drop_incomplete=True,
                     require_target=True,
                     validate_input=True,
@@ -327,6 +376,7 @@ class DatasetBuilder:
         max_stocks: Optional[int] = None,
         batch_size: Optional[int] = None,
         horizon: Optional[int] = None,
+        horizons: Optional[Sequence[int]] = None,
         lookback: Optional[int] = None,
     ) -> pd.DataFrame:
         """Load data in stock batches from PostgreSQL, engineer features per batch to control RAM, and combine."""
@@ -338,6 +388,7 @@ class DatasetBuilder:
             max_stocks=max_stocks,
             batch_size=batch_size,
             horizon=horizon,
+            horizons=horizons,
             lookback=lookback,
         )
         return pd.read_parquet(info["paths"]["dataset"])  # type: ignore[index]
@@ -345,7 +396,7 @@ class DatasetBuilder:
     @staticmethod
     def extract_xy(
         df: pd.DataFrame,
-        target_col: str = "target_7d",
+        target_col: str = "target_2d",
         feature_cols: Optional[Sequence[str]] = None,
     ) -> Tuple[pd.DataFrame, pd.Series]:
         """Extract consolidated single-block float32 feature matrix X and float32 target vector y."""

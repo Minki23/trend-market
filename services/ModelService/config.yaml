@@ -18,8 +18,29 @@ data:
   processed_dir: "data/processed"
 
 target:
-  horizon: 7
-  allowed_horizons: [1, 3, 5, 7, 10]
+  horizon: 2
+  default_horizons: [1, 2]
+  allowed_horizons: [1, 2, 3, 5, 7, 10]
+
+classification:
+  enabled: true
+  thresholds: [-0.05, -0.02, 0.02, 0.05]
+  labels:
+    1: "1 (-inf to -5.0%)"
+    2: "2 (-5.0% to -2.0%)"
+    3: "3 (-2.0% to +2.0%)"
+    4: "4 (+2.0% to +5.0%)"
+    5: "5 (+5.0% to +inf)"
+
+mqtt:
+  host: ${MQTT_HOST}
+  port: ${MQTT_PORT}
+  subscribe_topics:
+    predict: "model/predict"
+    compare: "model/compare"
+    train: "model/train"
+    config: "model/config"
+  publish_topic: "model/result"
 
 features:
   lookback: 20
@@ -37,7 +58,7 @@ features:
     - volume_ratio
 
 training:
-  target_horizon: 7
+  target_horizon: 2
   lookback: 20
   training_years: 3
   years: 3
@@ -76,15 +97,42 @@ model:
 
 models:
   - dummy
+  - momentum_baseline
+  - mean_reversion_baseline
   - linear_regression
   - ridge
+  - lasso
   - elastic_net
+  - bayesian_ridge
+  - huber
+  - sgd_regressor
+  - random_forest
+  - extra_trees
+  - hist_gradient_boosting
   - xgboost
   - lightgbm
+  - catboost
+  - mlp_regressor
+  - voting_regressor
+
+classification_models:
+  - dummy_classifier
+  - logistic_regression
+  - sgd_classifier
+  - random_forest_clf
+  - extra_trees_clf
+  - hist_gradient_boosting_clf
+  - xgboost_clf
+  - lightgbm_clf
+  - catboost_clf
+  - mlp_classifier
+  - voting_classifier
 
 tuning:
   ridge:
     alpha: [0.01, 0.1, 1.0, 10.0, 100.0]
+  lasso:
+    alpha: [0.0005, 0.001, 0.005, 0.01]
   elastic_net:
     alpha: [0.001, 0.01]
     l1_ratio: [0.5]
@@ -100,6 +148,8 @@ tuning:
     n_estimators: [100]
     subsample: [0.8]
     colsample_bytree: [0.8]
+  logistic_regression:
+    C: [0.1, 1.0, 10.0]
 
 metrics:
   - mae
@@ -108,3 +158,8 @@ metrics:
   - direction_accuracy
   - pearson
   - spearman
+  - category_accuracy
+  - within_1_category_accuracy
+  - macro_f1
+  - weighted_f1
+  - cohen_kappa
