@@ -6,14 +6,48 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import pandas as pd
 
-from src.config.settings import Settings, load_settings, logger
+from src.config.settings import Settings, load_settings
 from src.dataset.builder import DatasetBuilder, get_feature_columns
+from src.features.classification import assign_categories, get_category_midpoints, normalize_thresholds
+from src.models.registry import CategoryClassifierWrapper
 from src.training.evaluation import (
     analyze_by_period,
     analyze_by_stock,
     build_prediction_analysis_table,
     compute_metrics,
 )
+
+
+def extract_pipeline_predictions(
+    pipeline: Any,
+    X: pd.DataFrame,
+    thresholds: Sequence[float],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Run prediction on a pipeline (either regression or native classification) and return
+    (predicted_returns_float32, predicted_categories_int32).
+    """
+    norm_t = normalize_thresholds(thresholds)
+    model_step = pipeline.named_steps.get("model") if hasattr(pipeline, "named_steps") else None
+
+    if isinstance(model_step, CategoryClassifierWrapper):
+        pred_cats = np.asarray(pipeline.predict(X), dtype=np.int32).ravel()
+        if hasattr(pipeline, "predict_proba"):
+            proba = np.asarray(pipeline.predict_proba(X), dtype=np.float64)
+            midpoints = get_category_midpoints(norm_t)
+            if proba.shape[1] == len(midpoints):
+                pred_rets = (proba @ midpoints).astype(np.float32)
+            else:
+                orig_midpoints = get_category_midpoints(model_step.thresholds)
+                pred_rets = (proba @ orig_midpoints).astype(np.float32)
+        else:
+            midpoints = get_category_midpoints(norm_t)
+            idx = np.clip(pred_cats - 1, 0, len(midpoints) - 1)
+            pred_rets = midpoints[idx].astype(np.float32)
+        return pred_rets, pred_cats
+
+    pred_rets = np.asarray(pipeline.predict(X), dtype=np.float32).ravel()
+    pred_cats = assign_categories(pred_rets, thresholds=norm_t)
+    return pred_rets, pred_cats
 
 
 @dataclass
@@ -208,13 +242,24 @@ class WalkForwardValidator:
             )
         return train_df, eval_df
 
-    @staticmethod
     def summarize_candidate_predictions(
+        self,
         fold_metrics_list: List[Dict[str, object]],
         pred_tables: List[pd.DataFrame],
+        thresholds: Optional[Sequence[float]] = None,
     ) -> Dict[str, object]:
+        eff_t = normalize_thresholds(thresholds or self.settings.classification.thresholds)
         all_preds = pd.concat(pred_tables, ignore_index=True)
-        overall_metrics = compute_metrics(all_preds["actual_return"], all_preds["predicted_return"])
+        y_tc = all_preds["actual_category"] if "actual_category" in all_preds.columns else None
+        y_pc = all_preds["predicted_category"] if "predicted_category" in all_preds.columns else None
+
+        overall_metrics = compute_metrics(
+            all_preds["actual_return"],
+            all_preds["predicted_return"],
+            thresholds=eff_t,
+            y_true_cat=y_tc,
+            y_pred_cat=y_pc,
+        )
 
         fold_df = pd.DataFrame(fold_metrics_list)
         stock_report = analyze_by_stock(all_preds)
@@ -251,13 +296,15 @@ class WalkForwardValidator:
         self,
         data_source: Union[pd.DataFrame, Path],
         candidate_factories: Sequence[Tuple[Dict[str, Any], Callable[[], Any]]],
-        target_col: str = "target_7d",
+        target_col: str = "target_2d",
         feature_cols: Optional[Sequence[str]] = None,
         training_years: Optional[int] = None,
+        thresholds: Optional[Sequence[float]] = None,
     ) -> List[Tuple[Dict[str, Any], Dict[str, object]]]:
         """Evaluate one or more hyperparameter candidates across all walk-forward folds,
         loading each fold once and freeing memory between folds.
         """
+        eff_t = normalize_thresholds(thresholds or self.settings.classification.thresholds)
         if feature_cols is None:
             if isinstance(data_source, pd.DataFrame):
                 cols = get_feature_columns(data_source)
@@ -280,6 +327,7 @@ class WalkForwardValidator:
 
             X_train, y_train = DatasetBuilder.extract_xy(train_df, target_col=target_col, feature_cols=cols)
             X_val, y_val = DatasetBuilder.extract_xy(val_df, target_col=target_col, feature_cols=cols)
+            y_val_cat = assign_categories(y_val, thresholds=eff_t)
             val_meta_df = val_df[["datetime", "stock_id"]].copy()
             del train_df, val_df
             gc.collect()
@@ -287,9 +335,15 @@ class WalkForwardValidator:
             for idx, (_, factory) in enumerate(candidate_factories):
                 pipeline = factory()
                 pipeline.fit(X_train, y_train)
-                y_pred = np.asarray(pipeline.predict(X_val), dtype=np.float32)
+                y_pred, y_pred_cat = extract_pipeline_predictions(pipeline, X_val, thresholds=eff_t)
 
-                m = compute_metrics(y_val, y_pred)
+                m = compute_metrics(
+                    y_val,
+                    y_pred,
+                    thresholds=eff_t,
+                    y_true_cat=y_val_cat,
+                    y_pred_cat=y_pred_cat,
+                )
                 m_record: Dict[str, object] = {
                     "fold": fold.name,
                     "train_start": fold.train_start.strftime("%Y-%m-%d"),
@@ -301,11 +355,20 @@ class WalkForwardValidator:
                     **m,
                 }
                 per_cand_folds[idx].append(m_record)
-                per_cand_preds[idx].append(build_prediction_analysis_table(val_meta_df, y_val, y_pred))
-                del pipeline, y_pred
+                per_cand_preds[idx].append(
+                    build_prediction_analysis_table(
+                        val_meta_df,
+                        y_val,
+                        y_pred,
+                        thresholds=eff_t,
+                        y_true_cat=y_val_cat,
+                        y_pred_cat=y_pred_cat,
+                    )
+                )
+                del pipeline, y_pred, y_pred_cat
                 gc.collect()
 
-            del X_train, y_train, X_val, y_val, val_meta_df
+            del X_train, y_train, X_val, y_val, y_val_cat, val_meta_df
             gc.collect()
 
         if not per_cand_folds or not per_cand_folds[0]:
@@ -313,7 +376,11 @@ class WalkForwardValidator:
 
         results: List[Tuple[Dict[str, Any], Dict[str, object]]] = []
         for idx, (params, _) in enumerate(candidate_factories):
-            summary = self.summarize_candidate_predictions(per_cand_folds[idx], per_cand_preds[idx])
+            summary = self.summarize_candidate_predictions(
+                per_cand_folds[idx],
+                per_cand_preds[idx],
+                thresholds=eff_t,
+            )
             results.append((params, summary))
         return results
 
@@ -321,9 +388,10 @@ class WalkForwardValidator:
         self,
         df: Union[pd.DataFrame, Path],
         model_builder_fn: Callable[[], Any],
-        target_col: str = "target_7d",
+        target_col: str = "target_2d",
         feature_cols: Optional[Sequence[str]] = None,
         training_years: Optional[int] = None,
+        thresholds: Optional[Sequence[float]] = None,
     ) -> Dict[str, object]:
         """Run walk-forward validation across all validation folds for a single model builder."""
         res = self.evaluate_candidates_walk_forward(
@@ -332,5 +400,6 @@ class WalkForwardValidator:
             target_col=target_col,
             feature_cols=feature_cols,
             training_years=training_years,
+            thresholds=thresholds,
         )
         return res[0][1]
