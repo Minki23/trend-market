@@ -88,13 +88,42 @@ class ModelMqttWorker:
         return data
 
     def _resolve_stock_ids(self, req: Dict[str, Any]) -> Optional[List[int]]:
+        resolved: List[int] = []
         if "stock_ids" in req and req["stock_ids"] is not None:
             if isinstance(req["stock_ids"], (list, tuple)):
-                return [int(x) for x in req["stock_ids"]]
-            return [int(req["stock_ids"])]
-        if "stock_id" in req and req["stock_id"] is not None:
-            return [int(req["stock_id"])]
-        return None
+                resolved.extend(int(x) for x in req["stock_ids"])
+            else:
+                resolved.append(int(req["stock_ids"]))
+        elif "stock_id" in req and req["stock_id"] is not None:
+            resolved.append(int(req["stock_id"]))
+
+        if not resolved:
+            tickers: List[str] = []
+            if "tickers" in req and req["tickers"]:
+                if isinstance(req["tickers"], (list, tuple)):
+                    tickers.extend(str(t).strip() for t in req["tickers"] if str(t).strip())
+                else:
+                    tickers.append(str(req["tickers"]).strip())
+            elif "ticker" in req and req["ticker"]:
+                tickers.append(str(req["ticker"]).strip())
+
+            if tickers:
+                from sqlalchemy import text as sql_text
+
+                own_l = self.loader is None
+                ldr = self.loader or DataLoader(settings=self.settings)
+                try:
+                    with ldr.db.connection() as conn:
+                        rows = conn.execute(
+                            sql_text("SELECT stock_id FROM stocks WHERE ticker = ANY(:tickers) ORDER BY stock_id ASC"),
+                            {"tickers": tickers},
+                        ).fetchall()
+                    resolved = [int(r[0]) for r in rows]
+                finally:
+                    if own_l:
+                        ldr.db.close()
+
+        return resolved if resolved else None
 
     def _resolve_horizons(self, req: Dict[str, Any]) -> List[int]:
         if "horizons" in req and req["horizons"] is not None:
@@ -175,12 +204,51 @@ class ModelMqttWorker:
                 }
             )
 
+        available_stocks_with_data: List[Dict[str, Any]] = []
+        if self.raw_df_provider is None:
+            try:
+                from sqlalchemy import text as sql_text
+
+                own_l = self.loader is None
+                ldr = self.loader or DataLoader(settings=self.settings)
+                try:
+                    price_tbl = ldr.schema_info["price_table"]
+                    with ldr.db.connection() as conn:
+                        s_rows = conn.execute(
+                            sql_text(
+                                f"""
+                                SELECT s.stock_id, s.ticker, COALESCE(s.name, s.ticker) AS name, COUNT(*) AS rows_cnt
+                                FROM {price_tbl} p
+                                JOIN stocks s ON s.stock_id = p.stock_id
+                                GROUP BY s.stock_id, s.ticker, s.name
+                                HAVING COUNT(*) >= 35
+                                ORDER BY s.ticker ASC
+                                LIMIT 500
+                                """
+                            )
+                        ).fetchall()
+                    available_stocks_with_data = [
+                        {
+                            "stock_id": int(r[0]),
+                            "ticker": str(r[1]),
+                            "name": str(r[2]),
+                            "rows": int(r[3]),
+                        }
+                        for r in s_rows
+                    ]
+                finally:
+                    if own_l:
+                        ldr.db.close()
+            except Exception:
+                pass
+
         return {
             "action": "config",
             "default_model": self.settings.model.get("type", "ridge"),
             "default_horizon": self.settings.target.horizon,
             "default_horizons": self.settings.target.default_horizons,
             "allowed_horizons": self.settings.target.allowed_horizons,
+            "available_stocks": available_stocks_with_data,
             "data_frame_defaults": {
                 "start_date": self.settings.data.start_date or "2019-01-01",
                 "end_date": self.settings.data.end_date,

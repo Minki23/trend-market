@@ -55,6 +55,11 @@ public class StockController {
     @GetMapping("/tickers")
     public List<String> getAllTickersFromDatabase(){return stockService.fetchAllTickersFromDatabase();}
 
+    @GetMapping("/tickers/with-prices")
+    public List<String> getTickersWithPricesFromDatabase() {
+        return priceService.getTickersWithPrices();
+    }
+
     @DeleteMapping
     public void removeAllStocks(){
         stockService.clearStocksTable();

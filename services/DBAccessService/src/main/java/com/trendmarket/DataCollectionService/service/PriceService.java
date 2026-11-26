@@ -69,6 +69,10 @@ public class PriceService {
 		sendPriceFetchRequest(new LinkedHashSet<>(priceRepository.findDistinctTickers()));
 	}
 
+	public List<String> getTickersWithPrices() {
+		return priceRepository.findDistinctTickers();
+	}
+
 	private void sendPriceFetchRequest(Collection<String> tickers) {
 		String payload;
 		try {

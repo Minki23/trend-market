@@ -376,7 +376,40 @@ export default function HomePage() {
 
   const loadTickersAutocomplete = async () => {
     try {
-      const resp = await fetch(`${API_BASE}/stocks/tickers`);
+      // First query ModelService /models/config which returns stocks guaranteed to have price rows in PostgreSQL
+      const cfgResp = await fetch(`${API_BASE}/models/config`);
+      if (cfgResp.ok) {
+        const cfgData = await cfgResp.json();
+        if (
+          cfgData.status === "ok" &&
+          Array.isArray(cfgData.available_stocks) &&
+          cfgData.available_stocks.length > 0
+        ) {
+          const validTickers = cfgData.available_stocks.map(
+            (s: any) => s.ticker
+          );
+          setTickersList(validTickers);
+          if (!tickerInput && !stockIdInput) {
+            setTickerInput(cfgData.available_stocks[0].ticker);
+            setStockIdInput(String(cfgData.available_stocks[0].stock_id));
+          }
+          addLog(
+            "INFO",
+            "ModelService",
+            `Loaded ${cfgData.available_stocks.length} stocks with valid price history (e.g. ${cfgData.available_stocks
+              .slice(0, 5)
+              .map((s: any) => `${s.ticker}#${s.stock_id}`)
+              .join(", ")}).`
+          );
+          return;
+        }
+      }
+
+      // Fallback to /stocks/tickers/with-prices or /stocks/tickers
+      let resp = await fetch(`${API_BASE}/stocks/tickers/with-prices`);
+      if (!resp.ok) {
+        resp = await fetch(`${API_BASE}/stocks/tickers`);
+      }
       if (!resp.ok) return;
       const tickers: string[] = await resp.json();
       setTickersList(tickers.slice(0, 600));
@@ -436,10 +469,11 @@ export default function HomePage() {
       include_metrics: true,
       model: modelVal,
     };
+    if (stockIdInput.trim() && !isNaN(parseInt(stockIdInput.trim(), 10))) {
+      payload.stock_id = parseInt(stockIdInput.trim(), 10);
+    }
     if (tickerInput.trim()) {
       payload.ticker = tickerInput.trim();
-    } else if (stockIdInput.trim()) {
-      payload.stock_id = parseInt(stockIdInput.trim(), 10);
     }
     return payload;
   };
@@ -1024,15 +1058,21 @@ export default function HomePage() {
                   <input
                     type="text"
                     list="tickerList"
-                    placeholder="Ticker (e.g. CDR.WA)"
+                    placeholder="Ticker (e.g. MAIR)"
                     value={tickerInput}
-                    onChange={(e) => setTickerInput(e.target.value)}
+                    onChange={(e) => {
+                      setTickerInput(e.target.value);
+                      setStockIdInput("");
+                    }}
                   />
                   <input
                     type="number"
-                    placeholder="Or Stock ID"
+                    placeholder="Or Stock ID (e.g. 2178)"
                     value={stockIdInput}
-                    onChange={(e) => setStockIdInput(e.target.value)}
+                    onChange={(e) => {
+                      setStockIdInput(e.target.value);
+                      setTickerInput("");
+                    }}
                   />
                   <datalist id="tickerList">
                     {tickersList.map((t) => (
