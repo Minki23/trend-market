@@ -37,7 +37,7 @@ public class StockController {
         return stockService.saveDTOToDatabase(body);
     }
 
-    @GetMapping("/{StockId}")
+    @GetMapping("/ticker/{ticker}")
     public Optional<Stock> fetchByTicker(@PathVariable String ticker){
         return stockService.fetchByTickerFromDatabase(ticker);
     }
@@ -63,6 +63,16 @@ public class StockController {
     @GetMapping("/{ticker}")
     public void fetchFromApi(@PathVariable String ticker){
         stockService.fetchByTickerFromAPI(ticker);
+    }
+
+    @PostMapping("/fetch/{ticker}")
+    public ResponseEntity<Map<String, String>> fetchTickerFromApiPost(@PathVariable String ticker){
+        stockService.fetchByTickerFromAPI(ticker);
+        return ResponseEntity.accepted().body(Map.of(
+                "status", "dispatched",
+                "ticker", ticker,
+                "message", "Dispatched single ticker fetch via MQTT: " + ticker
+        ));
     }
 
     @PostMapping("/fetch")

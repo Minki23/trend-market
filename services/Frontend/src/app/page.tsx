@@ -105,6 +105,15 @@ export default function HomePage() {
   const [waitForTrainCompletion, setWaitForTrainCompletion] =
     useState<boolean>(false);
 
+  // Stocks, Prices & Indicators Data Pipeline State
+  const [singleFetchTicker, setSingleFetchTicker] = useState<string>("");
+  const [continuityTicker, setContinuityTicker] = useState<string>("");
+  const [priceLookupStockId, setPriceLookupStockId] = useState<string>("1");
+  const [dataInspectorTitle, setDataInspectorTitle] = useState<string>(
+    "Database Stocks, Prices & Indicators Inspector"
+  );
+  const [dataInspectorPayload, setDataInspectorPayload] = useState<any>(null);
+
   const [percent, setPercent] = useState<number>(0);
   const [progressState, setProgressState] = useState<
     "idle" | "running" | "completed" | "error"
@@ -867,22 +876,26 @@ export default function HomePage() {
     }
   };
 
-  const triggerIndicatorCalculation = async () => {
+  const triggerIndicatorCalculation = async (
+    endpoint = "/stocks/indicators/calculate"
+  ) => {
     addLog(
       "INFO",
       "HTTP-Out",
-      "POST /stocks/indicators/calculate -> Starting technical indicator calculation across stocks..."
+      `POST ${endpoint} -> Starting technical indicator calculation across stocks...`
     );
     updateProgress(
       35,
-      "Triggering technical indicator calculation in DBAccessService...",
+      `Triggering technical indicator calculation (<code>POST ${endpoint}</code>)...`,
       "running"
     );
     try {
-      const resp = await fetch(`${API_BASE}/stocks/indicators/calculate`, {
+      const resp = await fetch(`${API_BASE}${endpoint}`, {
         method: "POST",
       });
       const data = await resp.json();
+      setDataInspectorTitle(`POST ${endpoint}`);
+      setDataInspectorPayload(data);
       addLog(
         "SUCCESS",
         "IndicatorSvc",
@@ -904,6 +917,49 @@ export default function HomePage() {
         `Indicator trigger failed: ${err.message}`,
         "error"
       );
+    }
+  };
+
+  // --- Stocks, Prices & Indicators Endpoints Handlers ---
+  const callStockPipelineEndpoint = async (
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    description: string
+  ) => {
+    addLog("INFO", "HTTP-Out", `${method} ${path} -> ${description}`);
+    updateProgress(25, `${description} (<code>${method} ${path}</code>)...`, "running");
+    try {
+      const resp = await fetch(`${API_BASE}${path}`, { method });
+      const text = await resp.text();
+      let parsed: any = text;
+      try {
+        parsed = text ? JSON.parse(text) : { status: "ok", httpStatus: resp.status };
+      } catch {
+        parsed = { status: resp.ok ? "ok" : "error", httpStatus: resp.status, raw: text };
+      }
+      setDataInspectorTitle(`${method} ${path} — ${description}`);
+      setDataInspectorPayload(parsed);
+
+      const summaryInfo = Array.isArray(parsed)
+        ? `Returned ${parsed.length} record(s)`
+        : typeof parsed === "object" && parsed !== null
+        ? `Returned object (${Object.keys(parsed).length} keys)`
+        : `Result: ${String(parsed)}`;
+
+      addLog(
+        resp.ok ? "SUCCESS" : "ERROR",
+        "DBAccess-API",
+        `${method} ${path} [${resp.status}] -> ${summaryInfo}`
+      );
+      updateProgress(
+        100,
+        `Completed <code>${method} ${path}</code> (${summaryInfo}). View details in the <strong>Stocks / Prices / Indicators Data</strong> tab.`,
+        resp.ok ? "completed" : "error"
+      );
+      setActiveTab("data_inspector");
+    } catch (err: any) {
+      addLog("ERROR", "HTTP-Err", `${method} ${path} failed: ${err.message}`);
+      updateProgress(100, `${method} ${path} failed: ${err.message}`, "error");
     }
   };
 
@@ -987,7 +1043,9 @@ export default function HomePage() {
           </button>
           <button
             className="btn btn-secondary"
-            onClick={triggerIndicatorCalculation}
+            onClick={() =>
+              triggerIndicatorCalculation("/stocks/indicators/calculate")
+            }
           >
             Calculate DB Indicators
           </button>
@@ -1378,6 +1436,286 @@ export default function HomePage() {
               Train &amp; Evaluate on Selected Dataframe
             </button>
           </div>
+
+          {/* 4. Data Collection, Stock Prices & Indicators Pipeline */}
+          <div className="card">
+            <div className="card-header">
+              <div className="card-title">
+                4. Stocks, Prices &amp; Indicators Endpoints
+              </div>
+            </div>
+
+            {/* Fetch & Pull via Yfinance MQTT */}
+            <div className="form-group">
+              <label>A. Fetch Stocks &amp; Pull Prices (Yfinance MQTT)</label>
+              <div className="btn-group">
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() =>
+                    callStockPipelineEndpoint(
+                      "POST",
+                      "/stocks/fetch",
+                      "Fetch all missing stocks from Yfinance API"
+                    )
+                  }
+                >
+                  POST /stocks/fetch (All)
+                </button>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() =>
+                    callStockPipelineEndpoint(
+                      "POST",
+                      "/stocks/prices",
+                      "Pull historical prices for all stocks"
+                    )
+                  }
+                >
+                  POST /stocks/prices (All)
+                </button>
+              </div>
+              <button
+                className="btn btn-secondary btn-sm"
+                style={{ width: "100%", marginTop: "0.45rem" }}
+                onClick={() =>
+                  callStockPipelineEndpoint(
+                    "POST",
+                    "/stocks/prices/with-records",
+                    "Pull incremental prices for stocks that already have price records"
+                  )
+                }
+              >
+                POST /stocks/prices/with-records (Incremental Pull)
+              </button>
+            </div>
+
+            {/* Single Ticker Fetch or Lookup */}
+            <div className="form-group">
+              <label>B. Single Ticker API Fetch / DB Lookup</label>
+              <div className="row-2">
+                <input
+                  type="text"
+                  list="tickerList"
+                  placeholder="Ticker (e.g. CDR.WA)"
+                  value={singleFetchTicker}
+                  onChange={(e) => setSingleFetchTicker(e.target.value)}
+                />
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    const t = singleFetchTicker.trim() || "CDR.WA";
+                    callStockPipelineEndpoint(
+                      "GET",
+                      `/stocks/${encodeURIComponent(t)}`,
+                      `Trigger MQTT fetch for ticker ${t}`
+                    );
+                  }}
+                >
+                  GET /stocks/&#123;ticker&#125;
+                </button>
+              </div>
+              <button
+                className="btn btn-secondary btn-sm"
+                style={{ width: "100%", marginTop: "0.45rem" }}
+                onClick={() => {
+                  const t = singleFetchTicker.trim() || "CDR.WA";
+                  callStockPipelineEndpoint(
+                    "GET",
+                    `/stocks/ticker/${encodeURIComponent(t)}`,
+                    `Inspect stock metadata from DB for ${t}`
+                  );
+                }}
+              >
+                GET /stocks/ticker/&#123;ticker&#125; (View DB Stock Record)
+              </button>
+            </div>
+
+            {/* Technical Indicators Calculation & Continuity */}
+            <div className="form-group">
+              <label>C. Technical Indicators &amp; Date Continuity</label>
+              <div className="btn-group">
+                <button
+                  className="btn btn-purple btn-sm"
+                  onClick={() =>
+                    triggerIndicatorCalculation("/stocks/indicators/calculate")
+                  }
+                >
+                  POST /indicators/calculate
+                </button>
+                <button
+                  className="btn btn-purple btn-sm"
+                  onClick={() =>
+                    triggerIndicatorCalculation("/stocks/prices/indicators")
+                  }
+                >
+                  POST /prices/indicators
+                </button>
+              </div>
+              <button
+                className="btn btn-secondary btn-sm"
+                style={{ width: "100%", marginTop: "0.45rem" }}
+                onClick={() =>
+                  callStockPipelineEndpoint(
+                    "GET",
+                    "/stocks/prices/indicators/continuity",
+                    "Check latest indicator date continuity across all tickers"
+                  )
+                }
+              >
+                GET /stocks/prices/indicators/continuity (All Tickers)
+              </button>
+              <div className="row-2" style={{ marginTop: "0.45rem" }}>
+                <input
+                  type="text"
+                  list="tickerList"
+                  placeholder="Ticker continuity"
+                  value={continuityTicker}
+                  onChange={(e) => setContinuityTicker(e.target.value)}
+                />
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    const t =
+                      continuityTicker.trim() ||
+                      singleFetchTicker.trim() ||
+                      "CDR.WA";
+                    callStockPipelineEndpoint(
+                      "GET",
+                      `/stocks/prices/indicators/continuity/${encodeURIComponent(
+                        t
+                      )}`,
+                      `Check indicator date continuity for ${t}`
+                    );
+                  }}
+                >
+                  Check Ticker Continuity
+                </button>
+              </div>
+            </div>
+
+            {/* Database Inspection: Stocks & Prices */}
+            <div className="form-group">
+              <label>D. Inspect Database Stocks &amp; Historical Prices</label>
+              <div className="btn-group">
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    callStockPipelineEndpoint(
+                      "GET",
+                      "/stocks",
+                      "Fetch all stocks from PostgreSQL"
+                    )
+                  }
+                >
+                  GET /stocks
+                </button>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    callStockPipelineEndpoint(
+                      "GET",
+                      "/stocks/tickers",
+                      "Fetch all stock tickers from PostgreSQL"
+                    )
+                  }
+                >
+                  GET /stocks/tickers
+                </button>
+              </div>
+              <div className="btn-group" style={{ marginTop: "0.45rem" }}>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    callStockPipelineEndpoint(
+                      "GET",
+                      "/stocks/names",
+                      "Fetch ticker -> company name map from PostgreSQL"
+                    )
+                  }
+                >
+                  GET /stocks/names
+                </button>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    callStockPipelineEndpoint(
+                      "GET",
+                      "/stocks/prices",
+                      "Fetch all stock prices from PostgreSQL"
+                    )
+                  }
+                >
+                  GET /stocks/prices
+                </button>
+              </div>
+              <div className="row-2" style={{ marginTop: "0.45rem" }}>
+                <input
+                  type="number"
+                  placeholder="Stock ID (e.g. 1)"
+                  value={priceLookupStockId}
+                  onChange={(e) => setPriceLookupStockId(e.target.value)}
+                />
+                <button
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    const sid = priceLookupStockId.trim() || "1";
+                    callStockPipelineEndpoint(
+                      "GET",
+                      `/stocks/prices/${encodeURIComponent(sid)}`,
+                      `Fetch historical OHLCV prices for stock_id=${sid}`
+                    );
+                  }}
+                >
+                  GET /stocks/prices/&#123;id&#125;
+                </button>
+              </div>
+            </div>
+
+            {/* Danger Zone: Clear Tables */}
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label>E. Database Table Maintenance</label>
+              <div className="btn-group">
+                <button
+                  className="btn btn-secondary btn-sm"
+                  style={{ borderColor: "rgba(239, 68, 68, 0.4)", color: "#fca5a5" }}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "Are you sure you want to clear all price records (DELETE /stocks/prices/clear)?"
+                      )
+                    ) {
+                      callStockPipelineEndpoint(
+                        "DELETE",
+                        "/stocks/prices/clear",
+                        "Clear all records in stock_prices table"
+                      );
+                    }
+                  }}
+                >
+                  DELETE /prices/clear
+                </button>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  style={{ borderColor: "rgba(239, 68, 68, 0.4)", color: "#fca5a5" }}
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        "Are you sure you want to delete all stocks (DELETE /stocks)?"
+                      )
+                    ) {
+                      callStockPipelineEndpoint(
+                        "DELETE",
+                        "/stocks",
+                        "Clear all records in stocks table"
+                      );
+                    }
+                  }}
+                >
+                  DELETE /stocks
+                </button>
+              </div>
+            </div>
+          </div>
         </aside>
 
         {/* Main Content Area */}
@@ -1506,10 +1844,20 @@ export default function HomePage() {
             >
               Raw JSON Feedback
             </button>
+            <button
+              className={`tab-btn ${
+                activeTab === "data_inspector" ? "active" : ""
+              }`}
+              onClick={() => setActiveTab("data_inspector")}
+            >
+              Stocks / Prices / Indicators Data
+            </button>
           </div>
 
           {/* Horizon Prediction & Consensus View */}
-          {activeTab !== "leaderboard" && activeTab !== "raw" && (
+          {activeTab !== "leaderboard" &&
+            activeTab !== "raw" &&
+            activeTab !== "data_inspector" && (
             <>
               <div className="card">
                 <div className="card-header">
@@ -1855,6 +2203,27 @@ export default function HomePage() {
               </div>
               <pre className="json-viewer">
                 {JSON.stringify(latestResponse || {}, null, 2)}
+              </pre>
+            </div>
+          )}
+
+          {/* Stocks / Prices / Indicators Data Inspector Tab */}
+          {activeTab === "data_inspector" && (
+            <div className="card">
+              <div className="card-header">
+                <div className="card-title">{dataInspectorTitle}</div>
+                <span className="muted">
+                  {Array.isArray(dataInspectorPayload)
+                    ? `${dataInspectorPayload.length} record(s)`
+                    : dataInspectorPayload && typeof dataInspectorPayload === "object"
+                    ? `${Object.keys(dataInspectorPayload).length} key(s)`
+                    : ""}
+                </span>
+              </div>
+              <pre className="json-viewer">
+                {dataInspectorPayload !== null
+                  ? JSON.stringify(dataInspectorPayload, null, 2)
+                  : "Use card '4. Stocks, Prices & Indicators Endpoints' on the left to query or trigger any stock, price, or indicator endpoint."}
               </pre>
             </div>
           )}
