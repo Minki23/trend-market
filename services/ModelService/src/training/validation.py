@@ -81,9 +81,84 @@ class WalkForwardValidator:
         data_source: Union[pd.DataFrame, Path],
         training_years: Optional[int] = None,
         include_test_fold: bool = False,
+        train_start: Optional[str] = None,
+        train_end: Optional[str] = None,
+        val_start: Optional[str] = None,
+        val_end: Optional[str] = None,
+        test_start: Optional[str] = None,
+        test_end: Optional[str] = None,
     ) -> List[WalkForwardFold]:
-        """Build chronological walk-forward folds, applying `training_years` lookback window if specified."""
+        """Build chronological walk-forward folds, applying `training_years` lookback window or custom
+        train/val/test date boundaries if specified.
+        """
         min_dt, max_dt = self._get_date_bounds(data_source)
+
+        # If custom train/test/val boundaries are explicitly provided by the user/frontend
+        if any(x is not None for x in (train_start, train_end, val_start, val_end, test_start, test_end)):
+            eff_train_start = max(min_dt, pd.Timestamp(train_start)) if train_start else min_dt
+            eff_test_end = min(max_dt, pd.Timestamp(test_end)) if test_end else max_dt
+
+            if test_start:
+                eff_test_start = pd.Timestamp(test_start)
+            elif val_end:
+                eff_test_start = pd.Timestamp(val_end) + pd.Timedelta(days=1)
+            elif train_end:
+                eff_test_start = pd.Timestamp(train_end) + pd.Timedelta(days=1)
+            else:
+                span_days = max(10, (eff_test_end - eff_train_start).days)
+                eff_test_start = eff_train_start + pd.Timedelta(days=int(span_days * 0.85))
+
+            if train_end:
+                eff_train_end = pd.Timestamp(train_end)
+            else:
+                eff_train_end = eff_test_start - pd.Timedelta(days=1)
+
+            if val_start and val_end:
+                v_start = pd.Timestamp(val_start)
+                v_end = pd.Timestamp(val_end)
+                t_fold_end = min(eff_train_end, v_start - pd.Timedelta(days=1))
+            elif val_end:
+                v_end = pd.Timestamp(val_end)
+                span_t = max(10, (v_end - eff_train_start).days)
+                v_start = eff_train_start + pd.Timedelta(days=int(span_t * 0.8))
+                t_fold_end = v_start - pd.Timedelta(days=1)
+            else:
+                # Carve validation window out of the last 20% of the training window (or use test window if train==test)
+                span_t = max(10, (eff_train_end - eff_train_start).days)
+                t_fold_end = eff_train_start + pd.Timedelta(days=int(span_t * 0.8))
+                v_start = t_fold_end + pd.Timedelta(days=1)
+                v_end = eff_train_end
+
+            custom_folds: List[WalkForwardFold] = []
+            if t_fold_end >= eff_train_start and v_start <= max_dt:
+                custom_folds.append(
+                    WalkForwardFold(
+                        name="Custom_Val_Fold",
+                        train_start=eff_train_start,
+                        train_end=t_fold_end,
+                        eval_start=v_start,
+                        eval_end=min(max_dt, v_end),
+                        is_test=False,
+                    )
+                )
+
+            if include_test_fold:
+                final_train_end = min(eff_train_end, eff_test_start - pd.Timedelta(days=1))
+                if final_train_end < eff_train_start:
+                    final_train_end = t_fold_end
+                if eff_test_start <= max_dt:
+                    custom_folds.append(
+                        WalkForwardFold(
+                            name="Custom_Test_Fold",
+                            train_start=eff_train_start,
+                            train_end=final_train_end,
+                            eval_start=eff_test_start,
+                            eval_end=eff_test_end,
+                            is_test=True,
+                        )
+                    )
+            if custom_folds:
+                return custom_folds
 
         raw_folds = self.settings.validation.folds or [
             {

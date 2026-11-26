@@ -142,12 +142,54 @@ class ModelMqttWorker:
             except Exception as exc:
                 logger.warning("Could not persist updated config to %s: %s", DEFAULT_CONFIG_PATH, exc)
 
+        # Discover available processed Parquet dataframes and metadata
+        out_dir = self.settings.data.processed_dir
+        available_dataframes: List[Dict[str, Any]] = [
+            {
+                "key": "database_full",
+                "label": "PostgreSQL — Whole Dataset (All Stocks)",
+                "type": "database",
+            },
+            {
+                "key": "database_subset",
+                "label": "PostgreSQL — Filtered Subset (Max Stocks / Selected Tickers / Date Range)",
+                "type": "database",
+            },
+        ]
+        for pq_name, pq_label in [
+            ("dataset.parquet", "Cached Parquet — Full Engineered Dataset (dataset.parquet)"),
+            ("train.parquet", "Cached Parquet — Training Split (train.parquet)"),
+            ("validation.parquet", "Cached Parquet — Validation Split (validation.parquet)"),
+            ("test.parquet", "Cached Parquet — Test Split (test.parquet)"),
+        ]:
+            pq_path = out_dir / pq_name
+            exists = pq_path.exists()
+            size_mb = round(pq_path.stat().st_size / (1024 * 1024), 2) if exists else 0.0
+            available_dataframes.append(
+                {
+                    "key": pq_name,
+                    "label": f"{pq_label}{' [' + str(size_mb) + ' MB]' if exists else ' [not built yet]'}",
+                    "type": "parquet",
+                    "exists": exists,
+                    "size_mb": size_mb,
+                }
+            )
+
         return {
             "action": "config",
             "default_model": self.settings.model.get("type", "ridge"),
             "default_horizon": self.settings.target.horizon,
             "default_horizons": self.settings.target.default_horizons,
             "allowed_horizons": self.settings.target.allowed_horizons,
+            "data_frame_defaults": {
+                "start_date": self.settings.data.start_date or "2019-01-01",
+                "end_date": self.settings.data.end_date,
+                "train_end": self.settings.training.train_end,
+                "val_end": self.settings.training.val_end,
+                "training_years": self.settings.training.years,
+                "max_stocks": self.settings.data.max_stocks,
+            },
+            "available_dataframes": available_dataframes,
             "classification": {
                 "enabled": self.settings.classification.enabled,
                 "num_categories": self.settings.classification.num_categories,
@@ -251,25 +293,59 @@ class ModelMqttWorker:
     def _handle_train(self, req: Dict[str, Any], req_id: str = "req") -> Dict[str, Any]:
         horizons = self._resolve_horizons(req)
         thresholds = self._resolve_thresholds(req)
-        max_stocks = req.get("max_stocks", self.settings.data.max_stocks)
+        stock_ids = self._resolve_stock_ids(req)
+        raw_max_stocks = req.get("max_stocks", self.settings.data.max_stocks)
+        max_stocks = int(raw_max_stocks) if (raw_max_stocks is not None and int(raw_max_stocks) > 0) else None
+        dataset_source = str(req.get("dataset_source") or "database_full").strip()
+        if dataset_source == "database_full":
+            max_stocks = None
+            stock_ids = None
+
+        start_date = req.get("start_date")
+        end_date = req.get("end_date")
+        train_start = req.get("train_start")
+        train_end = req.get("train_end")
+        val_start = req.get("val_start")
+        val_end = req.get("val_end")
+        test_start = req.get("test_start")
+        test_end = req.get("test_end")
+        training_years = int(req["training_years"]) if req.get("training_years") is not None else None
         tune = bool(req.get("tune", True))
-        reuse_parquet = bool(req.get("reuse_parquet", False))
+        reuse_parquet = bool(req.get("reuse_parquet", False)) or dataset_source.endswith(".parquet")
         include_classifiers = bool(req.get("include_classification_models", True))
 
         self.settings.classification.update_thresholds(thresholds)
-        self._emit_progress(req_id, "train", 5, f"Starting walk-forward training across horizons {horizons}...")
+        self._emit_progress(
+            req_id,
+            "train",
+            5,
+            f"Starting training (source={dataset_source}, max_stocks={max_stocks or 'ALL'}, horizons={horizons})...",
+        )
 
         if self.train_callback is not None:
             train_res = self.train_callback(
                 horizons=horizons,
                 thresholds=thresholds,
                 max_stocks=max_stocks,
+                stock_ids=stock_ids,
+                dataset_source=dataset_source,
+                start_date=start_date,
+                end_date=end_date,
+                train_start=train_start,
+                train_end=train_end,
+                val_start=val_start,
+                val_end=val_end,
+                test_start=test_start,
+                test_end=test_end,
+                training_years=training_years,
                 tune=tune,
                 reuse_parquet=reuse_parquet,
                 include_classification_models=include_classifiers,
             )
             return {
                 "action": "train",
+                "dataset_source": dataset_source,
+                "max_stocks": max_stocks,
                 "horizons": horizons,
                 "thresholds": thresholds,
                 **train_res,
@@ -282,13 +358,25 @@ class ModelMqttWorker:
             pct_start = 10 + int(((idx - 1) / max(1, len(horizons))) * 80)
             self._emit_progress(req_id, "train", pct_start, f"Training & validating all models for horizon {h}d ({idx}/{len(horizons)})...")
             out = run_training_pipeline(
-                max_stocks=int(max_stocks) if max_stocks is not None else None,
+                max_stocks=max_stocks,
+                stock_ids=stock_ids,
+                start_date=start_date,
+                end_date=end_date,
+                train_start=train_start,
+                train_end=train_end,
+                val_start=val_start,
+                val_end=val_end,
+                test_start=test_start,
+                test_end=test_end,
+                dataset_source=dataset_source,
+                training_years=training_years,
                 horizon=int(h),
                 tune=tune,
                 reuse_parquet=reuse_parquet or (idx > 1),
                 thresholds=thresholds,
                 include_classification_models=include_classifiers,
                 save_all_models=True,
+                progress_callback=lambda p, m: self._emit_progress(req_id, "train", p, m),
             )
             best = out["best_candidate"]
             lb_df: pd.DataFrame = out["leaderboard"]
@@ -309,6 +397,8 @@ class ModelMqttWorker:
 
         return {
             "action": "train",
+            "dataset_source": dataset_source,
+            "max_stocks": max_stocks,
             "horizons": horizons,
             "thresholds": thresholds,
             "categories": {str(k): v for k, v in describe_all_categories(thresholds).items()},

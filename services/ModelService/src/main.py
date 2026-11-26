@@ -14,6 +14,16 @@ from src.training.trainer import ModelTrainer
 
 def run_training_pipeline(
     max_stocks: Optional[int] = None,
+    stock_ids: Optional[Sequence[int]] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    train_start: Optional[str] = None,
+    train_end: Optional[str] = None,
+    val_start: Optional[str] = None,
+    val_end: Optional[str] = None,
+    test_start: Optional[str] = None,
+    test_end: Optional[str] = None,
+    dataset_source: Optional[str] = None,
     horizon: Optional[int] = None,
     horizons: Optional[Sequence[int]] = None,
     lookback: Optional[int] = None,
@@ -23,13 +33,48 @@ def run_training_pipeline(
     thresholds: Optional[Sequence[float]] = None,
     include_classification_models: bool = True,
     save_all_models: bool = True,
+    progress_callback: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Execute the complete Stock Prediction ML Pipeline end-to-end with bounded memory
     for the target horizon (default 2d) or multiple horizons (e.g. [1, 2]).
+    Supports training on the entire PostgreSQL dataset (`max_stocks=None`), a selected list of stocks,
+    a specific existing Parquet dataframe (`dataset.parquet`, `train.parquet`, `validation.parquet`, `test.parquet`),
+    or custom train/validation/test date boundaries.
     """
     settings = load_settings()
     if max_stocks is not None:
-        settings.data.max_stocks = max_stocks
+        settings.data.max_stocks = int(max_stocks) if int(max_stocks) > 0 else None
+    if start_date:
+        settings.data.start_date = str(start_date)
+    if end_date:
+        settings.data.end_date = str(end_date)
+    if train_end:
+        settings.training.train_end = str(train_end)
+    if val_end:
+        settings.training.val_end = str(val_end)
+    if any(x is not None for x in (train_start, train_end, val_start, val_end, test_start, test_end)):
+        t_start = str(train_start or start_date or settings.data.start_date or "2019-01-01")
+        t_end = str(train_end or settings.training.train_end or "2024-12-31")
+        v_end = str(val_end or t_end)
+        v_start = str(val_start or t_start)
+        tst_start = str(test_start or v_end)
+        tst_end = str(test_end or end_date or "2026-12-31")
+        settings.validation.folds = [
+            {
+                "name": "Custom_Fold",
+                "train_start": t_start,
+                "train_end": t_end,
+                "val_start": v_start,
+                "val_end": v_end,
+            }
+        ]
+        settings.validation.test_period = {
+            "train_start": t_start,
+            "train_end": v_end,
+            "test_start": tst_start,
+            "test_end": tst_end,
+        }
+
     if horizon is not None:
         settings.target.horizon = int(horizon)
         settings.training.target_horizon = int(horizon)
@@ -52,22 +97,46 @@ def run_training_pipeline(
     eff_t = normalize_thresholds(settings.classification.thresholds)
 
     out_dir = settings.data.processed_dir
-    dataset_parquet_path = out_dir / "dataset.parquet"
+    parquet_paths = {
+        "dataset": out_dir / "dataset.parquet",
+        "train": out_dir / "train.parquet",
+        "validation": out_dir / "validation.parquet",
+        "test": out_dir / "test.parquet",
+    }
+
+    chosen_source_key = (dataset_source or "database_full").lower().strip()
+    if chosen_source_key in ("parquet", "dataset.parquet", "dataset_parquet", "reuse_parquet"):
+        reuse_parquet = True
+        dataset_parquet_path = parquet_paths["dataset"]
+    elif chosen_source_key in ("train.parquet", "train_parquet"):
+        reuse_parquet = True
+        dataset_parquet_path = parquet_paths["train"]
+    elif chosen_source_key in ("validation.parquet", "validation_parquet"):
+        reuse_parquet = True
+        dataset_parquet_path = parquet_paths["validation"]
+    elif chosen_source_key in ("test.parquet", "test_parquet"):
+        reuse_parquet = True
+        dataset_parquet_path = parquet_paths["test"]
+    else:
+        dataset_parquet_path = parquet_paths["dataset"]
 
     if reuse_parquet and dataset_parquet_path.exists():
         import pandas as pd
         from src.dataset.builder import get_feature_columns
 
-        logger.info("Reusing existing full Parquet dataset at %s", dataset_parquet_path)
-        parquet_paths = {
-            "dataset": dataset_parquet_path,
-            "train": out_dir / "train.parquet",
-            "validation": out_dir / "validation.parquet",
-            "test": out_dir / "test.parquet",
-        }
+        logger.info("Using existing Parquet dataframe at %s", dataset_parquet_path)
+        if progress_callback:
+            progress_callback(12, f"Reusing existing Parquet dataframe: {dataset_parquet_path.name}")
         sample_df = pd.read_parquet(dataset_parquet_path).head(1)
         feature_cols = get_feature_columns(sample_df)
     else:
+        if progress_callback:
+            scope_desc = (
+                f"{len(stock_ids)} selected stocks"
+                if stock_ids
+                else (f"top {settings.data.max_stocks} stocks" if settings.data.max_stocks else "WHOLE PostgreSQL dataset (all stocks)")
+            )
+            progress_callback(8, f"Streaming & building feature dataset from {scope_desc} ({settings.data.start_date}..{settings.data.end_date or 'latest'})...")
         db = DatabaseManager(settings.database)
         try:
             db.check_and_ensure_indexes(create_if_missing=True)
@@ -76,6 +145,9 @@ def run_training_pipeline(
 
             stream_info = builder.build_and_stream_to_parquet(
                 loader=loader,
+                stock_ids=stock_ids,
+                start_date=settings.data.start_date,
+                end_date=settings.data.end_date,
                 max_stocks=settings.data.max_stocks,
                 horizon=settings.target.horizon,
                 horizons=eff_horizons,

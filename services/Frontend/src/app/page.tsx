@@ -57,6 +57,54 @@ export default function HomePage() {
     Record<string, string> | undefined
   >(undefined);
 
+  // Training & Testing Dataframe Selection State
+  const [datasetSource, setDatasetSource] = useState<string>("database_full");
+  const [availableDataframes, setAvailableDataframes] = useState<any[]>([
+    {
+      key: "database_full",
+      label: "PostgreSQL — Whole Dataset (All Stocks)",
+      type: "database",
+    },
+    {
+      key: "database_subset",
+      label: "PostgreSQL — Filtered Subset (Max Stocks / Selected Tickers / Date Range)",
+      type: "database",
+    },
+    {
+      key: "dataset.parquet",
+      label: "Cached Parquet — Full Engineered Dataset (dataset.parquet)",
+      type: "parquet",
+    },
+    {
+      key: "train.parquet",
+      label: "Cached Parquet — Training Split (train.parquet)",
+      type: "parquet",
+    },
+    {
+      key: "validation.parquet",
+      label: "Cached Parquet — Validation Split (validation.parquet)",
+      type: "parquet",
+    },
+    {
+      key: "test.parquet",
+      label: "Cached Parquet — Test Split (test.parquet)",
+      type: "parquet",
+    },
+  ]);
+  const [maxStocksTrain, setMaxStocksTrain] = useState<string>("");
+  const [trainTickersFilter, setTrainTickersFilter] = useState<string>("");
+  const [trainStartDate, setTrainStartDate] = useState<string>("2019-01-01");
+  const [trainEndDate, setTrainEndDate] = useState<string>("2023-12-31");
+  const [valStartDate, setValStartDate] = useState<string>("2024-01-01");
+  const [valEndDate, setValEndDate] = useState<string>("2024-12-31");
+  const [testStartDate, setTestStartDate] = useState<string>("2025-01-01");
+  const [testEndDate, setTestEndDate] = useState<string>("2026-12-31");
+  const [trainingYears, setTrainingYears] = useState<string>("3");
+  const [useCustomDateSplits, setUseCustomDateSplits] = useState<boolean>(false);
+  const [tuneHyperparams, setTuneHyperparams] = useState<boolean>(true);
+  const [waitForTrainCompletion, setWaitForTrainCompletion] =
+    useState<boolean>(false);
+
   const [percent, setPercent] = useState<number>(0);
   const [progressState, setProgressState] = useState<
     "idle" | "running" | "completed" | "error"
@@ -605,6 +653,16 @@ export default function HomePage() {
       if (data.status === "ok" && data.classification) {
         setThresholdsInput(data.classification.thresholds.join(", "));
         setCustomCategoriesMap(data.classification.categories);
+        if (Array.isArray(data.available_dataframes)) {
+          setAvailableDataframes(data.available_dataframes);
+        }
+        if (data.data_frame_defaults) {
+          const dfd = data.data_frame_defaults;
+          if (dfd.start_date) setTrainStartDate(dfd.start_date);
+          if (dfd.train_end) setTrainEndDate(dfd.train_end);
+          if (dfd.val_end) setValEndDate(dfd.val_end);
+          if (dfd.training_years) setTrainingYears(String(dfd.training_years));
+        }
         const regCount = (data.available_regression_models || []).length;
         const clfCount = (data.available_classification_models || []).length;
         addLog(
@@ -684,45 +742,118 @@ export default function HomePage() {
 
   const triggerTraining = async () => {
     const thresholds = parseThresholds();
+    const trainPayload: Record<string, any> = {
+      dataset_source: datasetSource,
+      horizons: selectedHorizons,
+      thresholds,
+      include_classification_models: true,
+      tune: tuneHyperparams,
+      reuse_parquet: datasetSource.endsWith(".parquet"),
+      training_years: parseInt(trainingYears, 10) || 3,
+      start_date: trainStartDate || "2019-01-01",
+    };
+
+    if (datasetSource === "database_full") {
+      trainPayload.max_stocks = null;
+    } else if (datasetSource === "database_subset") {
+      if (maxStocksTrain.trim() && parseInt(maxStocksTrain.trim(), 10) > 0) {
+        trainPayload.max_stocks = parseInt(maxStocksTrain.trim(), 10);
+      }
+      if (trainTickersFilter.trim()) {
+        const tList = trainTickersFilter
+          .split(",")
+          .map((t) => t.trim())
+          .filter(Boolean);
+        if (tList.length > 0) {
+          trainPayload.tickers = tList;
+        }
+      }
+    }
+
+    if (useCustomDateSplits) {
+      if (trainStartDate) trainPayload.train_start = trainStartDate;
+      if (trainEndDate) trainPayload.train_end = trainEndDate;
+      if (valStartDate) trainPayload.val_start = valStartDate;
+      if (valEndDate) trainPayload.val_end = valEndDate;
+      if (testStartDate) trainPayload.test_start = testStartDate;
+      if (testEndDate) {
+        trainPayload.test_end = testEndDate;
+        trainPayload.end_date = testEndDate;
+      }
+    }
+
+    const scopeDesc =
+      datasetSource === "database_full"
+        ? "WHOLE PostgreSQL Dataset (ALL Stocks)"
+        : datasetSource === "database_subset"
+        ? `PostgreSQL Subset (max_stocks=${
+            trainPayload.max_stocks || "ALL"
+          }, tickers=${trainPayload.tickers?.length || "ALL"})`
+        : `Parquet Dataframe (${datasetSource})`;
+
     addLog(
       "INFO",
       "HTTP-Out",
-      `POST /models/train -> Dispatching walk-forward training job to MQTT 'model/train' for horizons=${JSON.stringify(
+      `POST /models/train -> Dispatching training job on [${scopeDesc}] for horizons=${JSON.stringify(
         selectedHorizons
-      )}...`
+      )}${
+        useCustomDateSplits
+          ? ` | Train: ${trainStartDate}..${trainEndDate}, Val: ${valStartDate}..${valEndDate}, Test: ${testStartDate}..${testEndDate}`
+          : ` | Walk-Forward (${trainingYears}y window)`
+      }...`
     );
+
     startOperationProgress(
-      `Dispatching Training Job for Horizons ${JSON.stringify(
+      `Training Models on <strong>${scopeDesc}</strong> (Horizons ${JSON.stringify(
         selectedHorizons
-      )}`,
+      )})`,
       "all",
       selectedHorizons
     );
+
     try {
       const resp = await fetch(
-        `${API_BASE}/models/train?waitForCompletion=false`,
+        `${API_BASE}/models/train?waitForCompletion=${waitForTrainCompletion}&timeoutSeconds=900`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            horizons: selectedHorizons,
-            thresholds,
-            include_classification_models: true,
-          }),
+          body: JSON.stringify(trainPayload),
         }
       );
       const data = await resp.json();
-      addLog(
-        "SUCCESS",
-        "MQTT-Out",
-        `Training job accepted (request_id=${data.request_id}): ${data.message}`
-      );
-      stopOperationProgress(
-        true,
-        `Training request dispatched (${data.status}): ${
-          data.message || "ModelService is training in background."
-        }`
-      );
+      setLatestResponse((prev: any) => (waitForTrainCompletion ? data : prev || data));
+      if (waitForTrainCompletion && data.status === "ok" && data.results_by_horizon) {
+        const lbMap: Record<string, any[]> = {};
+        for (const [hk, hVal] of Object.entries<any>(data.results_by_horizon)) {
+          lbMap[hk] = hVal.leaderboard || [];
+          addLog(
+            "SUCCESS",
+            `Train-${hk}`,
+            `Finished training ${hVal.models_evaluated} models on [${scopeDesc}] | Best: ${hVal.best_model_name} (score=${hVal.best_selection_score})`
+          );
+        }
+        setLatestResponse({ ...data, leaderboard: lbMap });
+        setActiveTab("leaderboard");
+        stopOperationProgress(
+          true,
+          `Completed training on <strong>${scopeDesc}</strong> in ${data.elapsed_sec}s. Displaying Validation & Test Leaderboard.`,
+          data.elapsed_sec
+        );
+      } else {
+        addLog(
+          "SUCCESS",
+          "MQTT-Out",
+          `Training job accepted (request_id=${data.request_id}, source=${datasetSource}): ${
+            data.message || "Running in background."
+          }`
+        );
+        stopOperationProgress(
+          true,
+          `Training job dispatched on <strong>${scopeDesc}</strong> (${data.status}): ${
+            data.message || "ModelService is training in background. Watch live logs below."
+          }`
+        );
+      }
     } catch (err: any) {
       addLog(
         "ERROR",
@@ -1077,6 +1208,175 @@ export default function HomePage() {
                 </div>
               ))}
             </div>
+          </div>
+
+          {/* 3. Training & Testing Dataframe Selection */}
+          <div className="card">
+            <div className="card-header">
+              <div className="card-title">
+                3. Train &amp; Test Dataframe Selection
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="datasetSourceSelect">
+                Select Dataframe / Dataset Source
+              </label>
+              <select
+                id="datasetSourceSelect"
+                value={datasetSource}
+                onChange={(e) => setDatasetSource(e.target.value)}
+              >
+                {availableDataframes.map((df) => (
+                  <option key={df.key} value={df.key}>
+                    {df.label}
+                  </option>
+                ))}
+              </select>
+              <p className="muted" style={{ marginTop: "0.25rem" }}>
+                Choose <strong>Whole Dataset (All Stocks)</strong> to stream and
+                train on every stock in PostgreSQL, or pick an existing Parquet
+                dataframe / subset.
+              </p>
+            </div>
+
+            {datasetSource === "database_subset" && (
+              <>
+                <div className="form-group">
+                  <label htmlFor="maxStocksTrainInput">
+                    Max Stocks Limit (Leave empty for ALL stocks)
+                  </label>
+                  <input
+                    type="number"
+                    id="maxStocksTrainInput"
+                    placeholder="e.g. 200 (or empty for all stocks)"
+                    value={maxStocksTrain}
+                    onChange={(e) => setMaxStocksTrain(e.target.value)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="trainTickersFilterInput">
+                    Or Specific Tickers (Comma-separated, optional)
+                  </label>
+                  <input
+                    type="text"
+                    id="trainTickersFilterInput"
+                    placeholder="e.g. CDR.WA, PKO.WA, PZU.WA"
+                    value={trainTickersFilter}
+                    onChange={(e) => setTrainTickersFilter(e.target.value)}
+                  />
+                </div>
+              </>
+            )}
+
+            <div className="form-group">
+              <label htmlFor="trainingYearsSelect">
+                Walk-Forward Training Window
+              </label>
+              <select
+                id="trainingYearsSelect"
+                value={trainingYears}
+                onChange={(e) => setTrainingYears(e.target.value)}
+              >
+                <option value="1">1 Year Rolling Window</option>
+                <option value="2">2 Years Rolling Window</option>
+                <option value="3">3 Years Rolling Window (Default)</option>
+                <option value="5">5 Years Rolling Window</option>
+                <option value="0">All Available Historical Years</option>
+              </select>
+            </div>
+
+            <div className="form-group">
+              <label className="chip-label" style={{ width: "100%" }}>
+                <input
+                  type="checkbox"
+                  checked={useCustomDateSplits}
+                  onChange={(e) => setUseCustomDateSplits(e.target.checked)}
+                />{" "}
+                Customize Train / Validation / Test Date Splits
+              </label>
+            </div>
+
+            {useCustomDateSplits && (
+              <>
+                <div className="form-group">
+                  <label>Training Period (Start &rarr; End)</label>
+                  <div className="row-2">
+                    <input
+                      type="date"
+                      value={trainStartDate}
+                      onChange={(e) => setTrainStartDate(e.target.value)}
+                    />
+                    <input
+                      type="date"
+                      value={trainEndDate}
+                      onChange={(e) => setTrainEndDate(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label>Validation Period (Start &rarr; End)</label>
+                  <div className="row-2">
+                    <input
+                      type="date"
+                      value={valStartDate}
+                      onChange={(e) => setValStartDate(e.target.value)}
+                    />
+                    <input
+                      type="date"
+                      value={valEndDate}
+                      onChange={(e) => setValEndDate(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label>Held-Out Test Period (Start &rarr; End)</label>
+                  <div className="row-2">
+                    <input
+                      type="date"
+                      value={testStartDate}
+                      onChange={(e) => setTestStartDate(e.target.value)}
+                    />
+                    <input
+                      type="date"
+                      value={testEndDate}
+                      onChange={(e) => setTestEndDate(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="form-group">
+              <div className="checkbox-group">
+                <label className="chip-label">
+                  <input
+                    type="checkbox"
+                    checked={tuneHyperparams}
+                    onChange={(e) => setTuneHyperparams(e.target.checked)}
+                  />{" "}
+                  Tune Hyperparameters
+                </label>
+                <label className="chip-label">
+                  <input
+                    type="checkbox"
+                    checked={waitForTrainCompletion}
+                    onChange={(e) =>
+                      setWaitForTrainCompletion(e.target.checked)
+                    }
+                  />{" "}
+                  Wait for Full Leaderboard Reply
+                </label>
+              </div>
+            </div>
+
+            <button
+              className="btn btn-purple"
+              style={{ width: "100%" }}
+              onClick={triggerTraining}
+            >
+              Train &amp; Evaluate on Selected Dataframe
+            </button>
           </div>
         </aside>
 

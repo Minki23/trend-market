@@ -60,4 +60,34 @@ public class ModelRequestDTO {
 
     @JsonProperty("default_model")
     private String defaultModel;
+
+    @JsonProperty("dataset_source")
+    private String datasetSource;
+
+    @JsonProperty("start_date")
+    private String startDate;
+
+    @JsonProperty("end_date")
+    private String endDate;
+
+    @JsonProperty("train_start")
+    private String trainStart;
+
+    @JsonProperty("train_end")
+    private String trainEnd;
+
+    @JsonProperty("val_start")
+    private String valStart;
+
+    @JsonProperty("val_end")
+    private String valEnd;
+
+    @JsonProperty("test_start")
+    private String testStart;
+
+    @JsonProperty("test_end")
+    private String testEnd;
+
+    @JsonProperty("training_years")
+    private Integer trainingYears;
 }
