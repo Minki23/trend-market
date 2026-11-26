@@ -121,6 +121,18 @@ services:
       - ../services/ModelService/experiments:/app/experiments
     networks:
       - stock-network
+  frontend:
+    build: ../services/Frontend
+    container_name: trend-market-frontend
+    restart: always
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      - data-collection-service
+    environment:
+      BACKEND_INTERNAL_URL: ${DATABASE_API_URL:-http://data-collection-service:8080}
+    networks:
+      - stock-network
   # Seić wspólna do wszystkich serwisów
 networks:
   stock-network:
