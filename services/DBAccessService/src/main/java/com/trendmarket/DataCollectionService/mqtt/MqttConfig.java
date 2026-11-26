@@ -41,7 +41,8 @@ public class MqttConfig {
                         "DataCollectionService-in",
                         "stock",
                         "price",
-                        MqttTopics.INDICATOR_RESULT
+                        MqttTopics.INDICATOR_RESULT,
+                        MqttTopics.MODEL_RESULT
                 );
 
         adapter.setCompletionTimeout(5000);

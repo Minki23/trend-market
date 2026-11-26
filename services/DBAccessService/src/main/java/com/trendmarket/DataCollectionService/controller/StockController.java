@@ -15,6 +15,7 @@ import org.springframework.http.ResponseEntity;
 
 @RestController
 @RequestMapping("/stocks")
+@CrossOrigin(origins = "*")
 public class StockController {
 
     private final StockService stockService;

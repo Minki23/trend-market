@@ -3,6 +3,7 @@ package com.trendmarket.DataCollectionService.mqtt;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.trendmarket.DataCollectionService.dto.PriceDTO;
 import com.trendmarket.DataCollectionService.dto.StockDTO;
+import com.trendmarket.DataCollectionService.service.ModelPredictionService;
 import com.trendmarket.DataCollectionService.service.PriceService;
 import com.trendmarket.DataCollectionService.service.StockService;
 import com.trendmarket.DataCollectionService.service.TechnicalIndicatorService;
@@ -24,19 +25,22 @@ public class MqttMessageHandler {
 
     private final StockService stockService;
 
-    private  final PriceService priceService;
+    private final PriceService priceService;
     private final TechnicalIndicatorService technicalIndicatorService;
+    private final ModelPredictionService modelPredictionService;
 
     public MqttMessageHandler(
             ObjectMapper mapper,
             StockService stockService,
             PriceService priceService,
-            TechnicalIndicatorService technicalIndicatorService
+            TechnicalIndicatorService technicalIndicatorService,
+            ModelPredictionService modelPredictionService
     ) {
         this.mapper = mapper.copy().registerModule(new JavaTimeModule());
         this.stockService = stockService;
         this.priceService = priceService;
         this.technicalIndicatorService = technicalIndicatorService;
+        this.modelPredictionService = modelPredictionService;
     }
 
     public void handle(String topic, String payload) {
@@ -63,6 +67,10 @@ public class MqttMessageHandler {
 
             if (MqttTopics.INDICATOR_RESULT.equals(topic)) {
                 technicalIndicatorService.saveResult(payload);
+            }
+
+            if (MqttTopics.MODEL_RESULT.equals(topic)) {
+                modelPredictionService.handleResult(payload);
             }
 
         } catch (JsonProcessingException e) {

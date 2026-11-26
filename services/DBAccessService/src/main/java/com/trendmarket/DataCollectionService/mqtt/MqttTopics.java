@@ -12,4 +12,10 @@ public final class MqttTopics {
     public static final String PRICE = "price";
     public static final String INDICATOR_PRICE_CHECK = "indicator/price-check";
     public static final String INDICATOR_RESULT = "indicator/result";
+
+    public static final String MODEL_PREDICT = "model/predict";
+    public static final String MODEL_COMPARE = "model/compare";
+    public static final String MODEL_TRAIN = "model/train";
+    public static final String MODEL_CONFIG = "model/config";
+    public static final String MODEL_RESULT = "model/result";
 }
