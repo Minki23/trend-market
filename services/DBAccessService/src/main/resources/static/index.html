@@ -1,0 +1,1114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TrendMarket — AI Stock Prediction &amp; Multi-Model Comparison</title>
+  <style>
+    :root {
+      --bg-primary: #0b0f19;
+      --bg-card: #131a2a;
+      --bg-card-hover: #192236;
+      --bg-input: #0e1422;
+      --border: #232f46;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0284c7;
+      --accent-purple: #818cf8;
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.16);
+      --lime: #84cc16;
+      --lime-soft: rgba(132, 204, 22, 0.16);
+      --amber: #eab308;
+      --amber-soft: rgba(234, 179, 8, 0.16);
+      --orange: #f97316;
+      --orange-soft: rgba(249, 115, 22, 0.16);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.16);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background-color: var(--bg-primary);
+      color: var(--text-primary);
+      line-height: 1.5;
+      padding-bottom: 3rem;
+    }
+
+    header {
+      background: linear-gradient(90deg, #0f172a 0%, #1e1b4b 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 1.25rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .brand-badge {
+      background: linear-gradient(135deg, var(--accent), var(--accent-purple));
+      color: #0b0f19;
+      font-weight: 800;
+      padding: 0.4rem 0.7rem;
+      border-radius: 0.5rem;
+      font-size: 0.95rem;
+    }
+
+    .brand h1 {
+      font-size: 1.3rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand p {
+      font-size: 0.82rem;
+      color: var(--text-secondary);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+
+    .container {
+      max-width: 1480px;
+      margin: 1.5rem auto;
+      padding: 0 1.5rem;
+      display: grid;
+      grid-template-columns: 370px 1fr;
+      gap: 1.5rem;
+    }
+
+    @media (max-width: 1100px) {
+      .container {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 0.75rem;
+      padding: 1.25rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 1rem;
+      padding-bottom: 0.65rem;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .card-title {
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .form-group {
+      margin-bottom: 0.95rem;
+    }
+
+    label {
+      display: block;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-bottom: 0.35rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    input[type="text"],
+    input[type="number"],
+    select {
+      width: 100%;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      padding: 0.55rem 0.75rem;
+      border-radius: 0.45rem;
+      font-size: 0.9rem;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    input:focus,
+    select:focus {
+      border-color: var(--accent);
+    }
+
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.65rem;
+    }
+
+    .checkbox-group {
+      display: flex;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+    }
+
+    .chip-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      padding: 0.35rem 0.65rem;
+      border-radius: 0.4rem;
+      font-size: 0.82rem;
+      cursor: pointer;
+      user-select: none;
+      text-transform: none;
+      color: var(--text-primary);
+    }
+
+    .chip-label input {
+      accent-color: var(--accent);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      padding: 0.6rem 1rem;
+      border-radius: 0.45rem;
+      font-size: 0.88rem;
+      font-weight: 600;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #0b0f19;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #7dd3fc;
+    }
+
+    .btn-purple {
+      background: linear-gradient(135deg, #6366f1, #8b5cf6);
+      color: #ffffff;
+    }
+
+    .btn-purple:hover:not(:disabled) {
+      filter: brightness(1.1);
+    }
+
+    .btn-secondary {
+      background: var(--bg-input);
+      color: var(--text-primary);
+      border-color: var(--border);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: var(--bg-card-hover);
+      border-color: var(--accent);
+    }
+
+    .btn-block {
+      width: 100%;
+    }
+
+    .btn-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.65rem;
+      margin-top: 0.5rem;
+    }
+
+    .category-pills {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      margin-top: 0.6rem;
+    }
+
+    .cat-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.28rem 0.65rem;
+      border-radius: 0.38rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+
+    .cat-1 { background: var(--red-soft); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .cat-2 { background: var(--orange-soft); color: #fdba74; border: 1px solid rgba(249, 115, 22, 0.35); }
+    .cat-3 { background: var(--amber-soft); color: #fde047; border: 1px solid rgba(234, 179, 8, 0.35); }
+    .cat-4 { background: var(--lime-soft); color: #bef264; border: 1px solid rgba(132, 204, 22, 0.35); }
+    .cat-5 { background: var(--green-soft); color: #86efac; border: 1px solid rgba(34, 197, 94, 0.35); }
+    .cat-other { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.35); }
+
+    .dir-up {
+      color: var(--green);
+      font-weight: 700;
+    }
+
+    .dir-down {
+      color: var(--red);
+      font-weight: 700;
+    }
+
+    .status-banner {
+      padding: 0.75rem 1rem;
+      border-radius: 0.5rem;
+      margin-bottom: 1rem;
+      font-size: 0.86rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+    }
+
+    .status-ok { border-left: 4px solid var(--green); }
+    .status-err { border-left: 4px solid var(--red); }
+    .status-loading { border-left: 4px solid var(--accent); }
+
+    .tabs {
+      display: flex;
+      gap: 0.5rem;
+      margin-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.5rem;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+      padding: 0.45rem 0.9rem;
+      border-radius: 0.4rem;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.85rem;
+    }
+
+    .tab-btn.active {
+      background: var(--bg-input);
+      color: var(--accent);
+      border-color: var(--border);
+    }
+
+    .consensus-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 0.85rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .stat-box {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+      padding: 0.85rem 1rem;
+    }
+
+    .stat-label {
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .stat-value {
+      font-size: 1.25rem;
+      font-weight: 700;
+      margin-top: 0.25rem;
+    }
+
+    .stat-sub {
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+      margin-top: 0.2rem;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 0.55rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+      text-align: left;
+    }
+
+    th {
+      background: var(--bg-input);
+      color: var(--text-secondary);
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 0.73rem;
+      letter-spacing: 0.03em;
+      padding: 0.65rem 0.8rem;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 0.6rem 0.8rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+
+    tr:hover td {
+      background: var(--bg-card-hover);
+    }
+
+    .type-pill {
+      display: inline-block;
+      padding: 0.15rem 0.45rem;
+      border-radius: 0.3rem;
+      font-size: 0.72rem;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+
+    .type-reg {
+      background: rgba(56, 189, 248, 0.14);
+      color: #38bdf8;
+    }
+
+    .type-clf {
+      background: rgba(168, 85, 247, 0.16);
+      color: #c084fc;
+    }
+
+    .vote-bars {
+      display: flex;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+      margin-top: 0.4rem;
+    }
+
+    .json-viewer {
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: 0.5rem;
+      padding: 1rem;
+      font-family: 'JetBrains Mono', Consolas, monospace;
+      font-size: 0.8rem;
+      color: #cbd5e1;
+      max-height: 520px;
+      overflow: auto;
+      white-space: pre-wrap;
+    }
+
+    .muted {
+      color: var(--text-secondary);
+      font-size: 0.82rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-badge">TM</span>
+      <div>
+        <h1>TrendMarket Prediction &amp; Model Comparison Console</h1>
+        <p>2-Day Ahead Forecasting (t+1 &amp; t+2) • Configurable Return Categories (1..5) • 29 Regression &amp; Classification Methods via MQTT</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button class="btn btn-secondary" onclick="loadConfig()">Refresh Config</button>
+      <button class="btn btn-secondary" onclick="fetchLatestResult()">Latest MQTT Reply</button>
+      <button class="btn btn-secondary" onclick="triggerIndicatorCalculation()">Calculate DB Indicators</button>
+      <button class="btn btn-purple" onclick="triggerTraining()">Train All Models (MQTT)</button>
+    </div>
+  </header>
+
+  <div class="container">
+    <!-- Left Sidebar Controls -->
+    <aside>
+      <!-- Stock & Method Selection -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">1. Predict or Compare Methods</div>
+        </div>
+
+        <div class="form-group">
+          <label for="stockIdInput">Stock ID or Ticker</label>
+          <div class="row-2">
+            <input type="number" id="stockIdInput" placeholder="Stock ID (e.g. 101)" value="1" />
+            <input type="text" id="tickerInput" list="tickerList" placeholder="Or Ticker (e.g. CDR.WA)" />
+            <datalist id="tickerList"></datalist>
+          </div>
+          <p class="muted" style="margin-top: 0.25rem;">Provide either numeric Stock ID or select a Ticker from DB.</p>
+        </div>
+
+        <div class="form-group">
+          <label>Prediction Horizons (Days Ahead)</label>
+          <div class="checkbox-group" id="horizonsGroup">
+            <label class="chip-label"><input type="checkbox" value="1" checked /> 1d (t+1)</label>
+            <label class="chip-label"><input type="checkbox" value="2" checked /> 2d (t+2)</label>
+            <label class="chip-label"><input type="checkbox" value="3" /> 3d</label>
+            <label class="chip-label"><input type="checkbox" value="5" /> 5d</label>
+            <label class="chip-label"><input type="checkbox" value="7" /> 7d</label>
+            <label class="chip-label"><input type="checkbox" value="10" /> 10d</label>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="modelSelect">Prediction Method</label>
+          <select id="modelSelect">
+            <option value="all">★ Compare ALL 29 Methods (Consensus + Leaderboard)</option>
+            <optgroup label="Gradient Boosting &amp; Tree Regressors (Continuous + Category)">
+              <option value="xgboost" selected>XGBoost Regressor</option>
+              <option value="lightgbm">LightGBM Regressor</option>
+              <option value="catboost">CatBoost Regressor</option>
+              <option value="hist_gradient_boosting">HistGradientBoosting Regressor</option>
+              <option value="random_forest">Random Forest Regressor</option>
+              <option value="extra_trees">Extra Trees Regressor</option>
+              <option value="voting_regressor">Voting Ensemble Regressor</option>
+              <option value="mlp_regressor">MLP Neural Network Regressor</option>
+            </optgroup>
+            <optgroup label="Linear &amp; Regularized Regressors">
+              <option value="ridge">Ridge Regression (L2)</option>
+              <option value="lasso">Lasso Regression (L1)</option>
+              <option value="elastic_net">ElasticNet Regression (L1+L2)</option>
+              <option value="linear_regression">Linear Regression (OLS)</option>
+              <option value="bayesian_ridge">Bayesian Ridge</option>
+              <option value="huber">Huber Robust Regressor</option>
+              <option value="sgd_regressor">SGD Regressor</option>
+            </optgroup>
+            <optgroup label="Heuristic Baselines">
+              <option value="momentum_baseline">Momentum Trend Baseline</option>
+              <option value="mean_reversion_baseline">RSI/Bollinger Mean-Reversion Baseline</option>
+              <option value="dummy">Zero Return Baseline (0%)</option>
+            </optgroup>
+            <optgroup label="Native Multi-Class Classifiers (Direct Category 1..K + Probabilities)">
+              <option value="xgboost_clf">XGBoost Multi-Class Classifier</option>
+              <option value="lightgbm_clf">LightGBM Multi-Class Classifier</option>
+              <option value="catboost_clf">CatBoost Multi-Class Classifier</option>
+              <option value="hist_gradient_boosting_clf">HistGradientBoosting Classifier</option>
+              <option value="random_forest_clf">Random Forest Classifier</option>
+              <option value="extra_trees_clf">Extra Trees Classifier</option>
+              <option value="logistic_regression">Logistic Regression Classifier</option>
+              <option value="sgd_classifier">SGD Linear Classifier</option>
+              <option value="mlp_classifier">MLP Neural Network Classifier</option>
+              <option value="voting_classifier">Soft-Voting Ensemble Classifier</option>
+              <option value="dummy_classifier">Prior Dummy Classifier</option>
+            </optgroup>
+          </select>
+        </div>
+
+        <div class="btn-group">
+          <button class="btn btn-primary" id="btnPredict" onclick="runSingleOrSelectedPrediction()">
+            Send Predict Msg
+          </button>
+          <button class="btn btn-purple" id="btnCompareAll" onclick="runCompareAllMethods()">
+            Compare All Methods
+          </button>
+        </div>
+      </div>
+
+      <!-- Category Thresholds Configuration -->
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">2. Category Split Thresholds</div>
+        </div>
+        <div class="form-group">
+          <label for="thresholdsInput">Thresholds (Comma-separated % or Decimals)</label>
+          <input type="text" id="thresholdsInput" value="-0.05, -0.02, 0.02, 0.05" />
+          <p class="muted" style="margin-top: 0.3rem;">
+            Accepts decimals (<code>-0.05, -0.02, 0.02, 0.05</code>) or percentages (<code>-5, -2, 2, 5</code>).
+          </p>
+        </div>
+
+        <div class="btn-group">
+          <button class="btn btn-secondary" onclick="previewCategoriesLocal()">Preview Bins</button>
+          <button class="btn btn-primary" onclick="saveThresholdsViaMqtt()">Update via MQTT</button>
+        </div>
+
+        <div class="category-pills" id="categoryLegend"></div>
+      </div>
+    </aside>
+
+    <!-- Main Feedback & Comparison Area -->
+    <main>
+      <div id="statusBanner" class="status-banner status-ok">
+        <span id="statusText">Ready. Select a stock and click <strong>Send Predict Msg</strong> or <strong>Compare All Methods</strong>.</span>
+        <span id="elapsedBadge" class="muted"></span>
+      </div>
+
+      <!-- Horizon & View Tabs -->
+      <div class="tabs" id="horizonTabs">
+        <button class="tab-btn active" onclick="switchActiveHorizon('2d')">Day 2 Forecast (2d Ahead)</button>
+        <button class="tab-btn" onclick="switchActiveHorizon('1d')">Day 1 Forecast (1d Ahead)</button>
+        <button class="tab-btn" onclick="switchActiveHorizon('leaderboard')">Accuracy Leaderboard (Validation &amp; Test)</button>
+        <button class="tab-btn" onclick="switchActiveHorizon('raw')">Raw JSON Feedback</button>
+      </div>
+
+      <!-- Consensus Summary Cards -->
+      <div class="card" id="consensusCard">
+        <div class="card-header">
+          <div class="card-title" id="consensusTitle">Consensus &amp; Best Model Pick (2d Ahead)</div>
+          <span class="muted" id="stockMetaLabel"></span>
+        </div>
+        <div class="consensus-grid" id="consensusGrid">
+          <div class="stat-box">
+            <div class="stat-label">Majority Vote Category</div>
+            <div class="stat-value" id="statMajorityCat">—</div>
+            <div class="stat-sub" id="statCatAgreement">Run prediction to view</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Mean Predicted Return</div>
+            <div class="stat-value" id="statMeanReturn">—</div>
+            <div class="stat-sub" id="statMedianReturn">Median: —</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Majority Direction</div>
+            <div class="stat-value" id="statMajorityDir">—</div>
+            <div class="stat-sub" id="statDirVotes">UP: 0 | DOWN: 0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">Top-Ranked Model Pick</div>
+            <div class="stat-value" id="statBestModel">—</div>
+            <div class="stat-sub" id="statBestModelSub">—</div>
+          </div>
+        </div>
+        <div>
+          <label>Category Vote Distribution Across Methods</label>
+          <div class="vote-bars" id="categoryVoteBreakdown"></div>
+        </div>
+      </div>
+
+      <!-- Predictions by Method Table -->
+      <div class="card" id="methodsTableCard">
+        <div class="card-header">
+          <div class="card-title" id="methodsTableTitle">Predictions by Method</div>
+          <span class="muted" id="methodsCountBadge">0 methods</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Method</th>
+                <th>Type</th>
+                <th>Predicted Return</th>
+                <th>Direction</th>
+                <th>Predicted Category</th>
+                <th>Class Probabilities (1..K)</th>
+                <th>Val Cat Acc</th>
+                <th>Val Dir Acc</th>
+                <th>Val MAE</th>
+                <th>Val Macro F1</th>
+              </tr>
+            </thead>
+            <tbody id="methodsTableBody">
+              <tr>
+                <td colspan="11" class="muted" style="text-align:center; padding: 2rem;">
+                  No prediction results loaded yet. Use the controls on the left to send an MQTT prediction or comparison request.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Leaderboard View (hidden unless tab selected) -->
+      <div class="card" id="leaderboardCard" style="display: none;">
+        <div class="card-header">
+          <div class="card-title">Walk-Forward Validation &amp; Test Accuracy Leaderboard</div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Method</th>
+                <th>Type</th>
+                <th>Horizon</th>
+                <th>Selection Score</th>
+                <th>Val Cat Acc</th>
+                <th>Val ±1 Cat Acc</th>
+                <th>Val Macro F1</th>
+                <th>Val Kappa</th>
+                <th>Val Dir Acc</th>
+                <th>Val MAE</th>
+                <th>Test Cat Acc</th>
+                <th>Test Dir Acc</th>
+              </tr>
+            </thead>
+            <tbody id="leaderboardTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Raw JSON Response View -->
+      <div class="card" id="rawJsonCard" style="display: none;">
+        <div class="card-header">
+          <div class="card-title">Raw MQTT Response Payload (from <code>model/result</code>)</div>
+        </div>
+        <pre class="json-viewer" id="rawJsonViewer">{}</pre>
+      </div>
+    </main>
+  </div>
+
+  <script>
+    let latestResponse = null;
+    let activeTab = '2d';
+
+    function parseThresholdsInput() {
+      const raw = document.getElementById('thresholdsInput').value.trim();
+      if (!raw) return [-0.05, -0.02, 0.02, 0.05];
+      let nums = raw.split(',').map(s => parseFloat(s.trim())).filter(n => !isNaN(n));
+      if (nums.length === 0) return [-0.05, -0.02, 0.02, 0.05];
+      if (nums.some(n => Math.abs(n) >= 1.0)) {
+        nums = nums.map(n => n / 100.0);
+      }
+      nums.sort((a, b) => a - b);
+      return nums;
+    }
+
+    function getSelectedHorizons() {
+      const boxes = document.querySelectorAll('#horizonsGroup input[type="checkbox"]:checked');
+      const vals = Array.from(boxes).map(cb => parseInt(cb.value, 10)).filter(n => !isNaN(n));
+      return vals.length > 0 ? vals : [1, 2];
+    }
+
+    function getCategoryClass(catId, totalCats) {
+      if (totalCats === 5) {
+        return `cat-${Math.min(5, Math.max(1, catId))}`;
+      }
+      if (catId === 1) return 'cat-1';
+      if (catId === totalCats) return 'cat-5';
+      return 'cat-other';
+    }
+
+    function previewCategoriesLocal(categoriesMap) {
+      const thresholds = parseThresholdsInput();
+      const container = document.getElementById('categoryLegend');
+      container.innerHTML = '';
+      const nCats = thresholds.length + 1;
+
+      for (let c = 1; c <= nCats; c++) {
+        let label = '';
+        if (categoriesMap && categoriesMap[String(c)]) {
+          label = categoriesMap[String(c)];
+        } else if (c === 1) {
+          label = `1 (-inf to ${(thresholds[0] * 100).toFixed(1)}%)`;
+        } else if (c === nCats) {
+          label = `${c} (+${(thresholds[thresholds.length - 1] * 100).toFixed(1)}% to +inf)`;
+        } else {
+          const lo = (thresholds[c - 2] * 100).toFixed(1);
+          const hi = (thresholds[c - 1] * 100).toFixed(1);
+          label = `${c} (${lo}% to ${hi}%)`;
+        }
+        const badge = document.createElement('div');
+        badge.className = `cat-badge ${getCategoryClass(c, nCats)}`;
+        badge.innerHTML = `<span>Category ${c}</span><span>${label}</span>`;
+        container.appendChild(badge);
+      }
+    }
+
+    function setStatus(message, type = 'ok', elapsed = '') {
+      const banner = document.getElementById('statusBanner');
+      banner.className = `status-banner status-${type}`;
+      document.getElementById('statusText').innerHTML = message;
+      document.getElementById('elapsedBadge').textContent = elapsed ? `Elapsed: ${elapsed}s` : '';
+    }
+
+    function buildRequestPayload(overrideModel = null) {
+      const stockIdVal = document.getElementById('stockIdInput').value.trim();
+      const tickerVal = document.getElementById('tickerInput').value.trim();
+      const modelVal = overrideModel || document.getElementById('modelSelect').value;
+      const horizons = getSelectedHorizons();
+      const thresholds = parseThresholdsInput();
+
+      const payload = {
+        horizons: horizons,
+        thresholds: thresholds,
+        include_metrics: true,
+        model: modelVal
+      };
+
+      if (tickerVal) {
+        payload.ticker = tickerVal;
+      } else if (stockIdVal) {
+        payload.stock_id = parseInt(stockIdVal, 10);
+      }
+      return payload;
+    }
+
+    async function runSingleOrSelectedPrediction() {
+      const selectedModel = document.getElementById('modelSelect').value;
+      if (selectedModel === 'all') {
+        return runCompareAllMethods();
+      }
+      const payload = buildRequestPayload(selectedModel);
+      setStatus(`Sending MQTT request to <code>model/predict</code> (method=<strong>${selectedModel}</strong>, horizons=${JSON.stringify(payload.horizons)})...`, 'loading');
+      try {
+        const resp = await fetch('/models/predict', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        handleApiResponse(data);
+      } catch (err) {
+        setStatus(`Request failed: ${err.message}`, 'err');
+      }
+    }
+
+    async function runCompareAllMethods() {
+      const payload = buildRequestPayload('all');
+      setStatus(`Sending MQTT request to <code>model/compare</code> across ALL 29 methods for horizons ${JSON.stringify(payload.horizons)}...`, 'loading');
+      try {
+        const resp = await fetch('/models/compare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await resp.json();
+        handleApiResponse(data);
+      } catch (err) {
+        setStatus(`Comparison request failed: ${err.message}`, 'err');
+      }
+    }
+
+    async function saveThresholdsViaMqtt() {
+      const thresholds = parseThresholdsInput();
+      const horizons = getSelectedHorizons();
+      setStatus(`Publishing new category thresholds <code>${JSON.stringify(thresholds)}</code> to <code>model/config</code>...`, 'loading');
+      try {
+        const resp = await fetch('/models/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ thresholds: thresholds, horizons: horizons, persist: true })
+        });
+        const data = await resp.json();
+        document.getElementById('rawJsonViewer').textContent = JSON.stringify(data, null, 2);
+        if (data.status === 'ok' && data.classification) {
+          previewCategoriesLocal(data.classification.categories);
+          setStatus(`Updated category thresholds via MQTT (${data.classification.num_categories} categories).`, 'ok', data.elapsed_sec);
+        } else {
+          setStatus(`MQTT response (${data.status || 'info'}): ${data.error || data.message || 'Check raw JSON'}`, data.status === 'ok' ? 'ok' : 'err');
+        }
+      } catch (err) {
+        setStatus(`Failed to update thresholds: ${err.message}`, 'err');
+      }
+    }
+
+    async function loadConfig() {
+      setStatus('Querying active ModelService configuration via MQTT (<code>model/config</code>)...', 'loading');
+      try {
+        const resp = await fetch('/models/config');
+        const data = await resp.json();
+        document.getElementById('rawJsonViewer').textContent = JSON.stringify(data, null, 2);
+        if (data.status === 'ok' && data.classification) {
+          document.getElementById('thresholdsInput').value = data.classification.thresholds.join(', ');
+          previewCategoriesLocal(data.classification.categories);
+          setStatus(`Loaded configuration from ModelService (default horizon=${data.default_horizon}d, ${data.classification.num_categories} categories).`, 'ok', data.elapsed_sec);
+        } else {
+          setStatus(`ModelService config status: ${data.status || 'unknown'} — ${data.message || data.error || ''}`, 'err');
+        }
+      } catch (err) {
+        setStatus(`Could not reach DBAccessService /models/config: ${err.message}`, 'err');
+      }
+    }
+
+    async function fetchLatestResult() {
+      try {
+        const resp = await fetch('/models/result/latest');
+        const data = await resp.json();
+        if (data && Object.keys(data).length > 0) {
+          handleApiResponse(data);
+        } else {
+          setStatus('No cached MQTT result in DBAccessService yet.', 'ok');
+        }
+      } catch (err) {
+        setStatus(`Error fetching latest result: ${err.message}`, 'err');
+      }
+    }
+
+    async function triggerTraining() {
+      const horizons = getSelectedHorizons();
+      const thresholds = parseThresholdsInput();
+      setStatus(`Dispatching MQTT training job to <code>model/train</code> for horizons ${JSON.stringify(horizons)}...`, 'loading');
+      try {
+        const resp = await fetch('/models/train?waitForCompletion=false', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ horizons: horizons, thresholds: thresholds, include_classification_models: true })
+        });
+        const data = await resp.json();
+        document.getElementById('rawJsonViewer').textContent = JSON.stringify(data, null, 2);
+        setStatus(`Training request sent (${data.status}): ${data.message || 'ModelService is training in background.'}`, 'ok');
+      } catch (err) {
+        setStatus(`Failed to dispatch training: ${err.message}`, 'err');
+      }
+    }
+
+    async function triggerIndicatorCalculation() {
+      setStatus('Triggering technical indicator calculation in DBAccessService (<code>POST /stocks/indicators/calculate</code>)...', 'loading');
+      try {
+        const resp = await fetch('/stocks/indicators/calculate', { method: 'POST' });
+        const data = await resp.json();
+        setStatus(`Indicator calculation: <strong>${data.status}</strong> — ${data.message}`, 'ok');
+      } catch (err) {
+        setStatus(`Indicator trigger failed: ${err.message}`, 'err');
+      }
+    }
+
+    async function loadTickersAutocomplete() {
+      try {
+        const resp = await fetch('/stocks/tickers');
+        if (!resp.ok) return;
+        const tickers = await resp.json();
+        const dl = document.getElementById('tickerList');
+        dl.innerHTML = tickers.slice(0, 500).map(t => `<option value="${t}"></option>`).join('');
+      } catch (_) {}
+    }
+
+    function handleApiResponse(data) {
+      latestResponse = data;
+      document.getElementById('rawJsonViewer').textContent = JSON.stringify(data, null, 2);
+
+      if (data.status !== 'ok') {
+        setStatus(`MQTT Status: <strong>${data.status || 'error'}</strong> — ${data.error || data.message || 'Check Raw JSON tab'}`, 'err', data.elapsed_sec);
+        return;
+      }
+
+      if (data.thresholds) {
+        document.getElementById('thresholdsInput').value = data.thresholds.join(', ');
+        previewCategoriesLocal(data.categories);
+      }
+
+      const availableHorizons = (data.horizons || [1, 2]).map(h => `${h}d`);
+      renderHorizonTabs(availableHorizons);
+
+      if (!availableHorizons.includes(activeTab) && activeTab !== 'leaderboard' && activeTab !== 'raw') {
+        activeTab = availableHorizons.includes('2d') ? '2d' : availableHorizons[0];
+      }
+
+      setStatus(
+        `Received MQTT response (<code>${data.action}</code>, request_id=<code>${data.request_id}</code>) for ${data.stocks ? data.stocks.length : 0} stock(s).`,
+        'ok',
+        data.elapsed_sec
+      );
+      renderCurrentTab();
+    }
+
+    function renderHorizonTabs(horizonKeys) {
+      const tabsEl = document.getElementById('horizonTabs');
+      const ordered = [...horizonKeys].sort((a, b) => parseInt(b) - parseInt(a));
+      let html = '';
+      for (const hk of ordered) {
+        const days = parseInt(hk, 10);
+        const isAct = activeTab === hk ? 'active' : '';
+        html += `<button class="tab-btn ${isAct}" onclick="switchActiveHorizon('${hk}')">Day ${days} Forecast (${hk} Ahead)</button>`;
+      }
+      html += `<button class="tab-btn ${activeTab === 'leaderboard' ? 'active' : ''}" onclick="switchActiveHorizon('leaderboard')">Accuracy Leaderboard (Validation &amp; Test)</button>`;
+      html += `<button class="tab-btn ${activeTab === 'raw' ? 'active' : ''}" onclick="switchActiveHorizon('raw')">Raw JSON Feedback</button>`;
+      tabsEl.innerHTML = html;
+    }
+
+    function switchActiveHorizon(tabKey) {
+      activeTab = tabKey;
+      document.querySelectorAll('#horizonTabs .tab-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('onclick').includes(`'${tabKey}'`));
+      });
+      renderCurrentTab();
+    }
+
+    function renderCurrentTab() {
+      const consensusCard = document.getElementById('consensusCard');
+      const methodsCard = document.getElementById('methodsTableCard');
+      const lbCard = document.getElementById('leaderboardCard');
+      const rawCard = document.getElementById('rawJsonCard');
+
+      if (activeTab === 'raw') {
+        consensusCard.style.display = 'none';
+        methodsCard.style.display = 'none';
+        lbCard.style.display = 'none';
+        rawCard.style.display = 'block';
+        return;
+      }
+
+      if (activeTab === 'leaderboard') {
+        consensusCard.style.display = 'none';
+        methodsCard.style.display = 'none';
+        lbCard.style.display = 'block';
+        rawCard.style.display = 'none';
+        renderLeaderboardTable();
+        return;
+      }
+
+      consensusCard.style.display = 'block';
+      methodsCard.style.display = 'block';
+      lbCard.style.display = 'none';
+      rawCard.style.display = 'none';
+
+      if (!latestResponse || !latestResponse.stocks || latestResponse.stocks.length === 0) {
+        return;
+      }
+
+      const stockObj = latestResponse.stocks[0];
+      const hData = stockObj.horizons ? stockObj.horizons[activeTab] : null;
+      const nCats = (latestResponse.thresholds ? latestResponse.thresholds.length : 4) + 1;
+
+      document.getElementById('consensusTitle').textContent = `Consensus & Best Model Pick (${activeTab} Ahead)`;
+      document.getElementById('stockMetaLabel').textContent = `Stock ID: ${stockObj.stock_id} • Latest Session: ${stockObj.datetime}`;
+
+      if (!hData) return;
+
+      const cons = hData.consensus || {};
+      const majCat = cons.majority_vote_category || 3;
+      document.getElementById('statMajorityCat').innerHTML = `<span class="cat-badge ${getCategoryClass(majCat, nCats)}">${cons.majority_vote_category_label || ('Category ' + majCat)}</span>`;
+      document.getElementById('statCatAgreement').textContent = `Agreement: ${((cons.category_agreement_ratio || 0) * 100).toFixed(1)}% of ${hData.methods_count} methods`;
+
+      const meanRet = cons.mean_predicted_return || 0;
+      document.getElementById('statMeanReturn').innerHTML = `<span class="${meanRet >= 0 ? 'dir-up' : 'dir-down'}">${cons.mean_predicted_return_pct || '0.00%'}</span>`;
+      document.getElementById('statMedianReturn').textContent = `Median: ${cons.median_predicted_return_pct || '0.00%'} (${cons.category_from_mean_label || ''})`;
+
+      const majDir = cons.majority_direction || 'UP';
+      document.getElementById('statMajorityDir').innerHTML = `<span class="${majDir === 'UP' ? 'dir-up' : 'dir-down'}">${majDir} (${((cons.direction_agreement_ratio || 0) * 100).toFixed(0)}%)</span>`;
+      const dv = cons.direction_votes || { UP: 0, DOWN: 0 };
+      document.getElementById('statDirVotes').textContent = `UP: ${dv.UP || 0} methods | DOWN: ${dv.DOWN || 0} methods`;
+
+      const bestPick = cons.best_ranked_model_pick;
+      if (bestPick) {
+        document.getElementById('statBestModel').textContent = `${bestPick.model_name} (${bestPick.predicted_return_pct})`;
+        document.getElementById('statBestModelSub').textContent = `Category ${bestPick.predicted_category}: ${bestPick.category_label}`;
+      }
+
+      // Render vote distribution pills
+      const voteBox = document.getElementById('categoryVoteBreakdown');
+      voteBox.innerHTML = '';
+      const votes = cons.category_votes || {};
+      for (let c = 1; c <= nCats; c++) {
+        const cnt = votes[`category_${c}`] || 0;
+        const catDesc = (latestResponse.categories && latestResponse.categories[String(c)]) || `Category ${c}`;
+        const pill = document.createElement('span');
+        pill.className = `cat-badge ${getCategoryClass(c, nCats)}`;
+        pill.style.gap = '0.5rem';
+        pill.innerHTML = `<span>${catDesc}</span><strong>${cnt} votes</strong>`;
+        voteBox.appendChild(pill);
+      }
+
+      // Render methods table
+      const methods = hData.predictions_by_method || [];
+      document.getElementById('methodsTableTitle').textContent = `Side-by-Side Predictions by Method (${activeTab} Ahead)`;
+      document.getElementById('methodsCountBadge').textContent = `${methods.length} method(s)`;
+
+      const tbody = document.getElementById('methodsTableBody');
+      tbody.innerHTML = methods.map((m, idx) => {
+        const isReg = m.model_type === 'regression';
+        const retClass = m.predicted_return >= 0 ? 'dir-up' : 'dir-down';
+        const dirClass = m.predicted_direction === 'UP' ? 'dir-up' : 'dir-down';
+        const catClass = getCategoryClass(m.predicted_category, nCats);
+
+        let probaStr = '<span class="muted">Derived from return</span>';
+        if (m.category_probabilities) {
+          probaStr = Object.entries(m.category_probabilities)
+            .map(([k, v]) => `C${k.replace('category_', '')}: ${(v * 100).toFixed(0)}%`)
+            .join(' • ');
+        }
+
+        const fmtPct = v => (v !== null && v !== undefined) ? `${(v * 100).toFixed(1)}%` : '—';
+        const fmtNum = v => (v !== null && v !== undefined) ? Number(v).toFixed(4) : '—';
+
+        return `
+          <tr>
+            <td><strong>#${m.rank || (idx + 1)}</strong></td>
+            <td><strong>${m.model_name}</strong><div class="muted">${m.model_key}</div></td>
+            <td><span class="type-pill ${isReg ? 'type-reg' : 'type-clf'}">${m.model_type}</span></td>
+            <td class="${retClass}">${m.predicted_return_pct} <span class="muted">(${m.predicted_return.toFixed(4)})</span></td>
+            <td class="${dirClass}">${m.predicted_direction}</td>
+            <td><span class="cat-badge ${catClass}">${m.category_label}</span></td>
+            <td style="font-size: 0.76rem;">${probaStr}</td>
+            <td>${fmtPct(m.val_category_accuracy)}</td>
+            <td>${fmtPct(m.val_direction_accuracy)}</td>
+            <td>${fmtNum(m.val_mae)}</td>
+            <td>${fmtNum(m.val_macro_f1)}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderLeaderboardTable() {
+      const tbody = document.getElementById('leaderboardTableBody');
+      if (!latestResponse || !latestResponse.leaderboard) {
+        tbody.innerHTML = '<tr><td colspan="13" class="muted" style="text-align:center; padding:1.5rem;">Run "Compare All Methods" first to populate the leaderboard.</td></tr>';
+        return;
+      }
+
+      const rows = [];
+      for (const [hKey, items] of Object.entries(latestResponse.leaderboard)) {
+        for (const item of items) {
+          rows.push({ ...item, hKey });
+        }
+      }
+
+      const fmtPct = v => (v !== null && v !== undefined) ? `${(v * 100).toFixed(1)}%` : '—';
+      const fmtNum = v => (v !== null && v !== undefined) ? Number(v).toFixed(4) : '—';
+
+      tbody.innerHTML = rows.map((r, i) => {
+        const isReg = r.model_type === 'regression';
+        return `
+          <tr>
+            <td><strong>#${r.rank || (i + 1)}</strong></td>
+            <td><strong>${r.model_name}</strong> <span class="muted">(${r.model_key})</span></td>
+            <td><span class="type-pill ${isReg ? 'type-reg' : 'type-clf'}">${r.model_type}</span></td>
+            <td><strong>${r.hKey}</strong></td>
+            <td>${fmtNum(r.selection_score)}</td>
+            <td><strong>${fmtPct(r.val_category_accuracy)}</strong></td>
+            <td>${fmtPct(r.val_within_1_category_accuracy)}</td>
+            <td>${fmtNum(r.val_macro_f1)}</td>
+            <td>${fmtNum(r.val_cohen_kappa)}</td>
+            <td>${fmtPct(r.val_direction_accuracy)}</td>
+            <td>${fmtNum(r.val_mae)}</td>
+            <td>${fmtPct(r.test_category_accuracy)}</td>
+            <td>${fmtPct(r.test_direction_accuracy)}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    // Initialize UI on page load
+    previewCategoriesLocal();
+    loadTickersAutocomplete();
+  </script>
+</body>
+</html>
