@@ -60,6 +60,8 @@ services:
     ports:
       - "${PORT}"
     depends_on:
+      mosquitto:
+        condition: service_started
       postgres:
         condition: service_healthy
     environment:
