@@ -290,7 +290,8 @@ def build_model_pipeline(
 
     # --- 2. Linear & Regularized Regression Models ---
     if key in ("linear_regression", "linear"):
-        return build_linear_regression()
+        alpha = float(p.get("alpha", 1e-2))
+        return build_linear_regression(alpha=alpha)
     if key == "ridge":
         alpha = float(p.get("alpha", 1.0))
         return build_ridge_pipeline(alpha=alpha, random_state=random_state)
@@ -322,7 +323,7 @@ def build_model_pipeline(
                     HuberRegressor(
                         epsilon=float(p.get("epsilon", 1.35)),
                         alpha=float(p.get("alpha", 1.0)),
-                        max_iter=150,
+                        max_iter=500,
                     ),
                 ),
             ]

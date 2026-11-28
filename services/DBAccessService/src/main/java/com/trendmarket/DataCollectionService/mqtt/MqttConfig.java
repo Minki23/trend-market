@@ -43,7 +43,9 @@ public class MqttConfig {
                         "price",
                         MqttTopics.INDICATOR_RESULT,
                         MqttTopics.MODEL_RESULT,
-                        MqttTopics.MODEL_PROGRESS
+                        MqttTopics.MODEL_PROGRESS,
+                        MqttTopics.SIMULATION_RESULT,
+                        MqttTopics.SIMULATION_PROGRESS
                 );
 
         adapter.setCompletionTimeout(5000);

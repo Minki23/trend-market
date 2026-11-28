@@ -57,6 +57,8 @@ class ModelMqttWorker:
         self.train_callback = train_callback
         self._publish_callback = publish_callback
         self._client: Any = None
+        self._publish_lock = threading.Lock()
+        self._worker_pool = threading.Semaphore(2)
         self.comparator = MultiModelComparator(settings=self.settings, models_dir=self.models_dir)
 
     @property
@@ -223,7 +225,6 @@ class ModelMqttWorker:
                                 GROUP BY s.stock_id, s.ticker, s.name
                                 HAVING COUNT(*) >= 35
                                 ORDER BY s.ticker ASC
-                                LIMIT 500
                                 """
                             )
                         ).fetchall()
@@ -295,7 +296,10 @@ class ModelMqttWorker:
         horizons = self._resolve_horizons(req)
         thresholds = self._resolve_thresholds(req)
         include_metrics = bool(req.get("include_metrics", True))
-        max_stocks = int(req.get("max_stocks", 20))
+        raw_max_stocks = req.get("max_stocks")
+        max_stocks: Optional[int] = (
+            int(raw_max_stocks) if (raw_max_stocks is not None and int(raw_max_stocks) > 0) else None
+        )
 
         model_param = req.get("models") or req.get("model") or req.get("model_key")
         if force_all or model_param is None:
@@ -553,8 +557,8 @@ class ModelMqttWorker:
             self._publish_callback(topic, payload_str)
             return
         if self._client is not None:
-            res = self._client.publish(topic, payload_str, qos=1)
-            res.wait_for_publish(timeout=10.0)
+            with self._publish_lock:
+                self._client.publish(topic, payload_str, qos=1)
 
     def _on_connect(self, client: Any, userdata: Any, flags: Any, rc: int) -> None:
         logger.info("Connected to MQTT broker %s:%d (rc=%d)", self.settings.mqtt.host, self.settings.mqtt.port, rc)
@@ -562,9 +566,18 @@ class ModelMqttWorker:
             client.subscribe(t, qos=1)
             logger.info("Subscribed to MQTT topic: %s", t)
 
+    def _process_message_bg(self, topic: str, payload: bytes) -> None:
+        with self._worker_pool:
+            self.handle_message(topic, payload, publish=True)
+
     def _on_message(self, client: Any, userdata: Any, msg: Any) -> None:
         logger.info("Received MQTT message on topic '%s' (%d bytes)", msg.topic, len(msg.payload))
-        self.handle_message(msg.topic, msg.payload, publish=True)
+        t = threading.Thread(
+            target=self._process_message_bg,
+            args=(msg.topic, bytes(msg.payload)),
+            daemon=True,
+        )
+        t.start()
 
     def run_forever(self) -> None:
         """Connect to the Mosquitto broker and run the blocking MQTT event loop."""

@@ -137,7 +137,7 @@ class DataLoader:
 
         return []
 
-    def resolve_valid_stock_ids(self, requested_ids: Optional[Sequence[int]], fallback_limit: int = 1) -> List[int]:
+    def resolve_valid_stock_ids(self, requested_ids: Optional[Sequence[int]], fallback_limit: Optional[int] = None) -> List[int]:
         """Verify if `requested_ids` exist in `stock_prices` or `technical_indicators`.
         If none of the requested IDs have price records (e.g., stock_id=1 does not exist in DB),
         raises a clear ValueError listing valid stock_ids and tickers available in the database.
@@ -384,6 +384,7 @@ class DataLoader:
         stock_ids: Optional[Sequence[int]] = None,
         lookback_days: int = 120,
         batch_size: Optional[int] = None,
+        fallback_limit: Optional[int] = None,
     ) -> pd.DataFrame:
         """Load recent history for one or many stocks to run inference/prediction.
         Uses `stock_prices` (and `LEFT JOIN technical_indicators`), computing any missing indicators on the fly.
@@ -391,7 +392,7 @@ class DataLoader:
         price_table = self.schema_info["price_table"]
         price_date_col = self.schema_info["price_date_col"]
 
-        valid_ids = self.resolve_valid_stock_ids(stock_ids, fallback_limit=20)
+        valid_ids = self.resolve_valid_stock_ids(stock_ids, fallback_limit=fallback_limit)
         if not valid_ids:
             return pd.DataFrame()
 

@@ -527,6 +527,61 @@ th {
   white-space: nowrap;
 }
 
+th.sortable-th {
+  cursor: pointer;
+  user-select: none;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+th.sortable-th:hover {
+  color: var(--accent);
+  background: #131c31;
+}
+
+th.sortable-th.sorted-active {
+  color: var(--accent);
+}
+
+tr.clickable-row {
+  cursor: pointer;
+}
+
+tr.clickable-row.selected-row td {
+  background: rgba(56, 189, 248, 0.12);
+  border-bottom-color: rgba(56, 189, 248, 0.3);
+}
+
+.table-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.table-toolbar-left,
+.table-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.toolbar-input {
+  width: 185px !important;
+  padding: 0.28rem 0.55rem !important;
+  font-size: 0.76rem !important;
+}
+
+.toolbar-select {
+  width: auto !important;
+  min-width: 120px;
+  padding: 0.26rem 0.5rem !important;
+  font-size: 0.75rem !important;
+}
+
 td {
   padding: 0.42rem 0.65rem;
   border-bottom: 1px solid var(--border);
@@ -602,4 +657,134 @@ tr:hover td {
   flex-direction: column;
   gap: 0.28rem;
   margin-top: 0.45rem;
+}
+
+/* Readable Endpoint Cards & HTTP Method Badges */
+.endpoint-section {
+  background: rgba(14, 20, 34, 0.72);
+  border: 1px solid var(--border);
+  border-radius: 0.55rem;
+  padding: 0.7rem 0.8rem;
+  margin-bottom: 0.75rem;
+}
+
+.endpoint-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.55rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid rgba(35, 47, 70, 0.65);
+}
+
+.endpoint-section-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.endpoint-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+}
+
+.endpoint-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.55rem 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.endpoint-card:hover {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: var(--bg-card-hover);
+}
+
+.endpoint-card.danger-card {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.05);
+}
+
+.endpoint-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.endpoint-route-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.http-badge {
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 0.14rem 0.42rem;
+  border-radius: 0.28rem;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+
+.http-get {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.http-post {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.http-delete {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+
+.endpoint-path {
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.endpoint-desc {
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+/* Delete Safety Confirmation Box ("im sure") */
+.delete-confirm-box {
+  margin-top: 0.45rem;
+  padding: 0.65rem;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  border-radius: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.delete-confirm-title {
+  font-size: 0.77rem;
+  font-weight: 700;
+  color: #fca5a5;
 }

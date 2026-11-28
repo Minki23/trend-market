@@ -5,6 +5,7 @@ import com.trendmarket.DataCollectionService.dto.PriceDTO;
 import com.trendmarket.DataCollectionService.dto.StockDTO;
 import com.trendmarket.DataCollectionService.service.ModelPredictionService;
 import com.trendmarket.DataCollectionService.service.PriceService;
+import com.trendmarket.DataCollectionService.service.SimulationService;
 import com.trendmarket.DataCollectionService.service.StockService;
 import com.trendmarket.DataCollectionService.service.TechnicalIndicatorService;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -28,19 +29,22 @@ public class MqttMessageHandler {
     private final PriceService priceService;
     private final TechnicalIndicatorService technicalIndicatorService;
     private final ModelPredictionService modelPredictionService;
+    private final SimulationService simulationService;
 
     public MqttMessageHandler(
             ObjectMapper mapper,
             StockService stockService,
             PriceService priceService,
             TechnicalIndicatorService technicalIndicatorService,
-            ModelPredictionService modelPredictionService
+            ModelPredictionService modelPredictionService,
+            SimulationService simulationService
     ) {
         this.mapper = mapper.copy().registerModule(new JavaTimeModule());
         this.stockService = stockService;
         this.priceService = priceService;
         this.technicalIndicatorService = technicalIndicatorService;
         this.modelPredictionService = modelPredictionService;
+        this.simulationService = simulationService;
     }
 
     public void handle(String topic, String payload) {
@@ -75,6 +79,14 @@ public class MqttMessageHandler {
 
             if (MqttTopics.MODEL_PROGRESS.equals(topic)) {
                 modelPredictionService.handleProgress(payload);
+            }
+
+            if (MqttTopics.SIMULATION_RESULT.equals(topic)) {
+                simulationService.handleResult(payload);
+            }
+
+            if (MqttTopics.SIMULATION_PROGRESS.equals(topic)) {
+                simulationService.handleProgress(payload);
             }
 
         } catch (JsonProcessingException e) {

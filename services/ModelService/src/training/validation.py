@@ -46,6 +46,7 @@ def extract_pipeline_predictions(
         return pred_rets, pred_cats
 
     pred_rets = np.asarray(pipeline.predict(X), dtype=np.float32).ravel()
+    pred_rets = np.clip(np.nan_to_num(pred_rets, nan=0.0, posinf=1.0, neginf=-1.0), -1.0, 1.0)
     pred_cats = assign_categories(pred_rets, thresholds=norm_t)
     return pred_rets, pred_cats
 

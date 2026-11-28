@@ -2,10 +2,15 @@ from collections import Counter
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import warnings
 
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.exceptions import ConvergenceWarning, InconsistentVersionWarning
+
+warnings.filterwarnings("ignore", category=InconsistentVersionWarning)
+warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
 from src.config.settings import Settings, load_settings, logger
 from src.data.loader import DataLoader
@@ -166,6 +171,7 @@ class StockPredictor:
                 ]
         else:
             preds = np.asarray(self.pipeline.predict(X_latest), dtype=np.float64).ravel()
+            preds = np.clip(np.nan_to_num(preds, nan=0.0, posinf=1.0, neginf=-1.0), -1.0, 1.0)
             pred_cats = assign_categories(preds, thresholds=eff_t)
 
         cat_labels = [format_category_label(int(c), thresholds=eff_t) for c in pred_cats]
@@ -359,21 +365,25 @@ class MultiModelComparator:
         model_key: str,
         horizon: int,
         thresholds: Sequence[float],
+        already_engineered: bool = False,
     ) -> Tuple[Any, Dict[str, Any], List[str]]:
         """Fit a requested model on-the-fly using historical rows in `processed_history_df` when not yet saved on disk,
         evaluating walk-forward / holdout metrics on the last 20% of sessions.
         """
         eff_t = normalize_thresholds(thresholds)
-        df_with_target = self.builder.process_dataframe(
-            processed_history_df,
-            horizon=horizon,
-            lookback=self.settings.features.lookback,
-            thresholds=eff_t,
-            drop_incomplete=True,
-            require_target=True,
-            validate_input=False,
-        )
         target_col = f"target_{int(horizon)}d"
+        if already_engineered and target_col in processed_history_df.columns:
+            df_with_target = processed_history_df.dropna(subset=[target_col]).reset_index(drop=True)
+        else:
+            df_with_target = self.builder.process_dataframe(
+                processed_history_df,
+                horizon=horizon,
+                lookback=self.settings.features.lookback,
+                thresholds=eff_t,
+                drop_incomplete=True,
+                require_target=True,
+                validate_input=False,
+            )
         feature_cols = get_feature_columns(df_with_target)
 
         if len(df_with_target) < 10:
@@ -384,8 +394,12 @@ class MultiModelComparator:
         val_part = df_with_target.iloc[split_idx:]
 
         X_tr, y_tr = DatasetBuilder.extract_xy(train_part, target_col=target_col, feature_cols=feature_cols)
+        eff_params: Optional[Dict[str, Any]] = None
+        if len(X_tr) <= len(feature_cols) and model_key in ("linear_regression", "linear", "huber", "sgd_regressor"):
+            eff_params = {"alpha": max(1.0, float(len(feature_cols)) / max(1, len(X_tr)))}
         pipeline = build_model_pipeline(
             model_key=model_key,
+            params=eff_params,
             random_state=self.settings.training.random_seed,
             thresholds=eff_t,
             horizon=horizon,
@@ -408,6 +422,13 @@ class MultiModelComparator:
         # Refit on all available labeled rows for the freshest live prediction
         X_all, y_all = DatasetBuilder.extract_xy(df_with_target, target_col=target_col, feature_cols=feature_cols)
         pipeline.fit(X_all, y_all)
+        score = 0.0
+        if val_metrics:
+            mae_v = float(val_metrics.get("mae", 0.05))
+            dir_v = float(val_metrics.get("direction_accuracy", 0.5))
+            cat_v = float(val_metrics.get("category_accuracy", 0.2))
+            f1_v = float(val_metrics.get("macro_f1", 0.2))
+            score = round(0.35 * (cat_v - 0.2) + 0.30 * (dir_v - 0.5) + 0.20 * f1_v - 0.15 * min(mae_v, 1.0), 5)
 
         meta = {
             "model": MODEL_DISPLAY_NAMES.get(model_key, model_key),
@@ -416,7 +437,7 @@ class MultiModelComparator:
             "target_horizon": int(horizon),
             "metrics": val_metrics,
             "test_metrics": val_metrics,
-            "selection_score": 0.0,
+            "selection_score": score,
             "rank": 0,
             "fitted_on_the_fly": True,
         }
@@ -456,7 +477,10 @@ class MultiModelComparator:
                 f"Engineering technical, lag, and return features for {raw_history_df['stock_id'].nunique()} stock(s)...",
             )
 
-        # Engineer features once without target removal so the latest row of each stock is preserved
+        # Engineer features once without target removal so the latest row of each stock is preserved,
+        # while still computing target columns for historical rows so on-the-fly models can reuse this DataFrame directly.
+        from src.dataset.builder import generate_target
+
         processed_latest_all = self.builder.process_dataframe(
             raw_history_df,
             horizons=eff_horizons,
@@ -468,6 +492,14 @@ class MultiModelComparator:
         )
         if processed_latest_all.empty:
             raise ValueError("Insufficient recent history to engineer lag features for target stock(s).")
+
+        for h_val in eff_horizons:
+            processed_latest_all = generate_target(
+                processed_latest_all,
+                horizon=h_val,
+                thresholds=eff_t,
+                include_category=True,
+            )
 
         latest_df = (
             processed_latest_all.sort_values(["stock_id", "datetime"], ascending=[True, True])
@@ -521,10 +553,11 @@ class MultiModelComparator:
                         meta = predictor.metadata
                     elif fit_missing_on_the_fly:
                         pipeline, meta, feat_cols = self._fit_on_the_fly_model(
-                            raw_history_df,
+                            processed_latest_all,
                             model_key=m_key,
                             horizon=h,
                             thresholds=eff_t,
+                            already_engineered=True,
                         )
                         X_lat = latest_df[feat_cols].copy()
                         preds, pred_cats = extract_pipeline_predictions(pipeline, X_lat, thresholds=eff_t)
@@ -603,14 +636,21 @@ class MultiModelComparator:
                     x["rank"] if x["rank"] and x["rank"] > 0 else 999,
                     -(x["selection_score"] or 0.0),
                     -(x["val_category_accuracy"] or 0.0),
+                    x["val_mae"] if x["val_mae"] is not None else 999.0,
                 )
             )
+            for idx_rank, lb_entry in enumerate(h_leaderboard, start=1):
+                if not lb_entry.get("rank") or lb_entry["rank"] <= 0:
+                    lb_entry["rank"] = idx_rank
             leaderboard_by_horizon[f"{h}d"] = h_leaderboard
 
         # Assemble per-stock side-by-side comparison and consensus across all methods for each horizon
         stocks_payload: List[Dict[str, Any]] = []
         for _, s_row in latest_df.iterrows():
             sid = int(s_row["stock_id"])
+            ticker_val = str(s_row["ticker"]) if "ticker" in s_row and pd.notna(s_row["ticker"]) else f"ID#{sid}"
+            name_val = str(s_row["name"]) if "name" in s_row and pd.notna(s_row["name"]) else ticker_val
+            close_val = round(float(s_row["close"]), 4) if "close" in s_row and pd.notna(s_row["close"]) else None
             dt_str = pd.to_datetime(s_row["datetime"]).strftime("%Y-%m-%d")
             horizons_summary: Dict[str, Any] = {}
 
@@ -648,6 +688,8 @@ class MultiModelComparator:
                         "model_type": mtype,
                         "predicted_return": round(pret, 6),
                         "predicted_return_pct": f"{pret:+.2%}",
+                        "predicted_price": round(close_val * (1.0 + pret), 4) if close_val is not None else None,
+                        "predicted_price_change": round(close_val * pret, 4) if close_val is not None else None,
                         "predicted_direction": pdir,
                         "predicted_category": pcat,
                         "category_label": str(m_row["category_label"]),
@@ -666,13 +708,19 @@ class MultiModelComparator:
                 # Sort methods by rank if available
                 method_items.sort(key=lambda x: (x.get("rank") or 999, x["model_key"]))
 
-                # Compute consensus across all methods
+                # Compute consensus across all methods (using trimmed/clipped returns so outliers cannot skew mean)
                 cat_counts = Counter(all_cats)
                 majority_cat = cat_counts.most_common(1)[0][0] if cat_counts else 3
                 dir_counts = Counter(all_dirs)
                 majority_dir = dir_counts.most_common(1)[0][0] if dir_counts else "UP"
-                mean_ret = float(np.mean(reg_returns if reg_returns else all_returns)) if all_returns else 0.0
-                median_ret = float(np.median(reg_returns if reg_returns else all_returns)) if all_returns else 0.0
+                base_rets = np.clip(np.asarray(reg_returns if reg_returns else all_returns, dtype=np.float64), -0.5, 0.5)
+                if len(base_rets) >= 5:
+                    sorted_rets = np.sort(base_rets)
+                    trim_k = max(1, len(sorted_rets) // 10)
+                    mean_ret = float(np.mean(sorted_rets[trim_k:-trim_k]))
+                else:
+                    mean_ret = float(np.mean(base_rets)) if len(base_rets) > 0 else 0.0
+                median_ret = float(np.median(base_rets)) if len(base_rets) > 0 else 0.0
                 mean_ret_cat = int(assign_categories(mean_ret, thresholds=eff_t))
 
                 best_method_pick = method_items[0] if method_items else None
@@ -683,8 +731,10 @@ class MultiModelComparator:
                     "consensus": {
                         "mean_predicted_return": round(mean_ret, 6),
                         "mean_predicted_return_pct": f"{mean_ret:+.2%}",
+                        "mean_predicted_price": round(close_val * (1.0 + mean_ret), 4) if close_val is not None else None,
                         "median_predicted_return": round(median_ret, 6),
                         "median_predicted_return_pct": f"{median_ret:+.2%}",
+                        "median_predicted_price": round(close_val * (1.0 + median_ret), 4) if close_val is not None else None,
                         "category_from_mean_return": mean_ret_cat,
                         "category_from_mean_label": format_category_label(mean_ret_cat, thresholds=eff_t),
                         "majority_vote_category": int(majority_cat),
@@ -704,6 +754,9 @@ class MultiModelComparator:
             stocks_payload.append(
                 {
                     "stock_id": sid,
+                    "ticker": ticker_val,
+                    "name": name_val,
+                    "close": close_val,
                     "datetime": dt_str,
                     "horizons": horizons_summary,
                 }
@@ -720,7 +773,7 @@ class MultiModelComparator:
     def predict_and_compare_for_stocks(
         self,
         stock_ids: Optional[Sequence[int]] = None,
-        max_stocks: int = 20,
+        max_stocks: Optional[int] = None,
         model_keys: Optional[Sequence[str]] = None,
         horizons: Optional[Sequence[int]] = None,
         thresholds: Optional[Sequence[float]] = None,
@@ -730,26 +783,52 @@ class MultiModelComparator:
         lookback_days: int = 180,
         progress_callback: Optional[Any] = None,
     ) -> Dict[str, Any]:
-        """Load recent history from PostgreSQL for `stock_ids` and execute single-model or all-models comparison."""
+        """Load recent history from PostgreSQL for `stock_ids` (or ALL valid stocks when `stock_ids` is None)
+        and execute single-model or all-models comparison.
+        """
         own_loader = loader is None
         data_loader = loader or DataLoader(settings=self.settings)
         try:
             if progress_callback is not None:
-                progress_callback(3, f"Loading historical prices and indicators from PostgreSQL for stock_ids={stock_ids}...")
-            if stock_ids is None:
+                progress_callback(
+                    3,
+                    f"Loading historical prices and indicators from PostgreSQL for {'ALL valid stocks' if not stock_ids else f'stock_ids={stock_ids}'}...",
+                )
+            if not stock_ids:
+                min_needed = max(self.settings.features.lookback + 15, 35)
                 stock_ids = data_loader.get_available_stock_ids(
-                    start_date="2025-01-01",
-                    min_rows=max(self.settings.features.lookback + 25, 45),
-                    limit=max_stocks,
+                    start_date=None,
+                    min_rows=min_needed,
+                    limit=max_stocks if (max_stocks is not None and int(max_stocks) > 0) else None,
                 )
             raw_df = data_loader.load_latest_stock_history(
                 stock_ids=[int(s) for s in stock_ids],
                 lookback_days=max(lookback_days, self.settings.features.lookback * 4),
+                fallback_limit=max_stocks if (max_stocks is not None and int(max_stocks) > 0) else None,
             )
             if raw_df.empty:
-                raise ValueError(f"No historical data found in PostgreSQL for stock_ids={list(stock_ids)}")
+                raise ValueError(f"No historical data found in PostgreSQL for stock_ids={list(stock_ids or [])}")
 
-            return self.predict_and_compare_from_dataframe(
+            # Enrich raw_df with ticker and company name from the stocks table so every stock entry has human-readable metadata
+            try:
+                from sqlalchemy import text as sql_text
+
+                unique_sids = [int(x) for x in raw_df["stock_id"].unique().tolist()]
+                with data_loader.db.connection() as conn:
+                    meta_rows = conn.execute(
+                        sql_text(
+                            "SELECT stock_id, ticker, COALESCE(name, ticker) AS name FROM stocks WHERE stock_id = ANY(:sids)"
+                        ),
+                        {"sids": unique_sids},
+                    ).fetchall()
+                ticker_map = {int(r[0]): str(r[1]) for r in meta_rows}
+                name_map = {int(r[0]): str(r[2]) for r in meta_rows}
+                raw_df["ticker"] = raw_df["stock_id"].map(lambda s: ticker_map.get(int(s), f"ID#{int(s)}"))
+                raw_df["name"] = raw_df["stock_id"].map(lambda s: name_map.get(int(s), f"ID#{int(s)}"))
+            except Exception:
+                pass
+
+            res = self.predict_and_compare_from_dataframe(
                 raw_history_df=raw_df,
                 model_keys=model_keys,
                 horizons=horizons,
@@ -758,6 +837,16 @@ class MultiModelComparator:
                 fit_missing_on_the_fly=fit_missing_on_the_fly,
                 progress_callback=progress_callback,
             )
+            # Ensure ticker and name are attached to each stock item even if process_dataframe dropped non-feature strings
+            try:
+                for st in res.get("stocks", []):
+                    sid_int = int(st["stock_id"])
+                    if "ticker" in locals() and "ticker_map" in locals():
+                        st["ticker"] = ticker_map.get(sid_int, st.get("ticker", f"ID#{sid_int}"))
+                        st["name"] = name_map.get(sid_int, st.get("name", st["ticker"]))
+            except Exception:
+                pass
+            return res
         finally:
             if own_loader:
                 data_loader.db.close()

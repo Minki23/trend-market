@@ -19,4 +19,10 @@ public final class MqttTopics {
     public static final String MODEL_CONFIG = "model/config";
     public static final String MODEL_RESULT = "model/result";
     public static final String MODEL_PROGRESS = "model/progress";
+
+    public static final String SIMULATION_RUN = "simulation/run";
+    public static final String SIMULATION_COMPARE = "simulation/compare";
+    public static final String SIMULATION_CONFIG = "simulation/config";
+    public static final String SIMULATION_RESULT = "simulation/result";
+    public static final String SIMULATION_PROGRESS = "simulation/progress";
 }

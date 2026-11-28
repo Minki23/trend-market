@@ -53,9 +53,37 @@ export default function HomePage() {
   // Predict & Compare Controls
   const [stockIdInput, setStockIdInput] = useState<string>("");
   const [tickerInput, setTickerInput] = useState<string>("");
+  const [maxStocksPredict, setMaxStocksPredict] = useState<string>("");
   const [tickersList, setTickersList] = useState<string[]>([]);
+  const [availableStocksMeta, setAvailableStocksMeta] = useState<
+    Array<{ stock_id: number; ticker: string; name: string; rows?: number }>
+  >([]);
   const [selectedHorizons, setSelectedHorizons] = useState<number[]>([1, 2]);
   const [selectedModel, setSelectedModel] = useState<string>("xgboost");
+
+  // Interactive Homepage Table State (Selection, View Mode, Sorting, Filtering)
+  const [tableViewMode, setTableViewMode] = useState<"tickers" | "methods">(
+    "tickers"
+  );
+  const [activeStockId, setActiveStockId] = useState<number | null>(null);
+  const [tickerSearchQuery, setTickerSearchQuery] = useState<string>("");
+  const [directionFilter, setDirectionFilter] = useState<string>("ALL");
+  const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
+  const [methodTypeFilter, setMethodTypeFilter] = useState<string>("ALL");
+  const [activeMethodFilter, setActiveMethodFilter] = useState<string>("ALL");
+  const [methodSearchQuery, setMethodSearchQuery] = useState<string>("");
+
+  const [tickerSortCol, setTickerSortCol] = useState<string>(
+    "mean_predicted_return"
+  );
+  const [tickerSortAsc, setTickerSortAsc] = useState<boolean>(false);
+
+  const [methodSortCol, setMethodSortCol] = useState<string>("rank");
+  const [methodSortAsc, setMethodSortAsc] = useState<boolean>(true);
+
+  const [lbSortCol, setLbSortCol] = useState<string>("rank");
+  const [lbSortAsc, setLbSortAsc] = useState<boolean>(true);
+  const [lbHorizonFilter, setLbHorizonFilter] = useState<string>("ALL");
 
   // Category Thresholds & Train Dataframe Selection
   const [thresholdsInput, setThresholdsInput] = useState<string>(
@@ -120,6 +148,12 @@ export default function HomePage() {
     "Database Stocks, Prices & Indicators Inspector"
   );
   const [dataInspectorPayload, setDataInspectorPayload] = useState<any>(null);
+  const [pendingDeleteAction, setPendingDeleteAction] = useState<{
+    path: string;
+    description: string;
+    label: string;
+  } | null>(null);
+  const [deleteConfirmText, setDeleteConfirmText] = useState<string>("");
 
   // Progress Bar & Status Strip State
   const [percent, setPercent] = useState<number>(0);
@@ -389,17 +423,11 @@ export default function HomePage() {
             (s: any) => s.ticker
           );
           setTickersList(validTickers);
-          if (!tickerInput && !stockIdInput) {
-            setTickerInput(cfgData.available_stocks[0].ticker);
-            setStockIdInput(String(cfgData.available_stocks[0].stock_id));
-          }
+          setAvailableStocksMeta(cfgData.available_stocks);
           addLog(
             "INFO",
             "ModelService",
-            `Loaded ${cfgData.available_stocks.length} stocks with valid price history (e.g. ${cfgData.available_stocks
-              .slice(0, 5)
-              .map((s: any) => `${s.ticker}#${s.stock_id}`)
-              .join(", ")}).`
+            `Loaded ${cfgData.available_stocks.length} valid stocks with price history. Leave Ticker empty to predict ALL valid tickers, or pick one.`
           );
           return;
         }
@@ -412,10 +440,7 @@ export default function HomePage() {
       }
       if (!resp.ok) return;
       const tickers: string[] = await resp.json();
-      setTickersList(tickers.slice(0, 600));
-      if (tickers.length > 0 && !tickerInput && !stockIdInput) {
-        setTickerInput(tickers[0]);
-      }
+      setTickersList(tickers);
       addLog(
         "INFO",
         "DBAccessService",
@@ -475,6 +500,14 @@ export default function HomePage() {
     if (tickerInput.trim()) {
       payload.ticker = tickerInput.trim();
     }
+    if (
+      !payload.ticker &&
+      !payload.stock_id &&
+      maxStocksPredict.trim() &&
+      parseInt(maxStocksPredict.trim(), 10) > 0
+    ) {
+      payload.max_stocks = parseInt(maxStocksPredict.trim(), 10);
+    }
     return payload;
   };
 
@@ -506,7 +539,37 @@ export default function HomePage() {
     }
 
     if (data.stocks && data.stocks.length > 0) {
-      for (const s of data.stocks) {
+      setActiveStockId((prev) => {
+        if (prev && data.stocks.some((st: any) => st.stock_id === prev)) {
+          return prev;
+        }
+        return data.stocks[0].stock_id;
+      });
+      if (
+        data.action === "predict" &&
+        data.selected_model &&
+        data.selected_model !== "all"
+      ) {
+        setActiveMethodFilter(String(data.selected_model));
+      } else if (
+        Array.isArray(data.requested_models) &&
+        data.requested_models.length === 1 &&
+        data.requested_models[0] !== "all"
+      ) {
+        setActiveMethodFilter(String(data.requested_models[0]));
+      } else {
+        setActiveMethodFilter("ALL");
+      }
+      if (data.stocks.length > 1) {
+        setTableViewMode("tickers");
+      } else {
+        setTableViewMode("methods");
+      }
+
+      const logLimit = Math.min(data.stocks.length, 15);
+      for (let i = 0; i < logLimit; i++) {
+        const s = data.stocks[i];
+        const tLabel = s.ticker ? `${s.ticker} (#${s.stock_id})` : `stock_id=${s.stock_id}`;
         const hKeys = Object.keys(s.horizons || {});
         for (const hk of hKeys) {
           const hInfo = s.horizons[hk];
@@ -515,7 +578,7 @@ export default function HomePage() {
           addLog(
             "SUCCESS",
             `Result-${hk}`,
-            `stock_id=${s.stock_id} (${s.datetime}) | Methods=${
+            `${tLabel} (${s.datetime}) | Methods=${
               hInfo.methods_count
             } | Majority Cat=${c.majority_vote_category_label} (${(
               (c.category_agreement_ratio || 0) * 100
@@ -528,6 +591,13 @@ export default function HomePage() {
             }`
           );
         }
+      }
+      if (data.stocks.length > logLimit) {
+        addLog(
+          "INFO",
+          "ResultSummary",
+          `...and ${data.stocks.length - logLimit} more stocks predicted. Use the interactive table to sort, search, and drill down.`
+        );
       }
     }
 
@@ -554,25 +624,27 @@ export default function HomePage() {
     );
   };
 
-  const runSingleOrSelectedPrediction = async () => {
-    if (selectedModel === "all") {
-      return runCompareAllMethods();
+  const runSingleOrSelectedPrediction = async (overridePayload?: Record<string, any>) => {
+    if (selectedModel === "all" && !overridePayload?.model) {
+      return runCompareAllMethods(overridePayload);
     }
     setActivePage("predict");
-    const payload = buildRequestPayload(selectedModel);
+    const payload = overridePayload || buildRequestPayload(selectedModel);
     const targetLabel = payload.ticker
       ? `ticker=${payload.ticker}`
-      : `stock_id=${payload.stock_id || "auto"}`;
+      : payload.stock_id
+      ? `stock_id=${payload.stock_id}`
+      : `ALL valid tickers${payload.max_stocks ? ` (limit=${payload.max_stocks})` : ""}`;
     addLog(
       "INFO",
       "HTTP-Out",
-      `POST /models/predict -> MQTT 'model/predict' (${targetLabel}, model='${selectedModel}', horizons=${JSON.stringify(
+      `POST /models/predict -> MQTT 'model/predict' (${targetLabel}, model='${payload.model}', horizons=${JSON.stringify(
         payload.horizons
       )})`
     );
     startOperationProgress(
-      `Predicting with <strong>${selectedModel}</strong>`,
-      selectedModel,
+      `Predicting (${targetLabel}) with <strong>${payload.model}</strong>`,
+      payload.model,
       payload.horizons
     );
 
@@ -590,12 +662,14 @@ export default function HomePage() {
     }
   };
 
-  const runCompareAllMethods = async () => {
+  const runCompareAllMethods = async (overridePayload?: Record<string, any>) => {
     setActivePage("predict");
-    const payload = buildRequestPayload("all");
+    const payload = overridePayload ? { ...overridePayload, model: "all" } : buildRequestPayload("all");
     const targetLabel = payload.ticker
       ? `ticker=${payload.ticker}`
-      : `stock_id=${payload.stock_id || "auto"}`;
+      : payload.stock_id
+      ? `stock_id=${payload.stock_id}`
+      : `ALL valid tickers${payload.max_stocks ? ` (limit=${payload.max_stocks})` : ""}`;
     addLog(
       "INFO",
       "HTTP-Out",
@@ -604,7 +678,7 @@ export default function HomePage() {
       )})`
     );
     startOperationProgress(
-      "Comparing ALL 29 Regression & Classification Methods",
+      `Comparing ALL 29 Methods (${targetLabel})`,
       "all",
       payload.horizons
     );
@@ -943,10 +1017,276 @@ export default function HomePage() {
     .map((h: number) => `${h}d`)
     .sort((a: string, b: string) => parseInt(b, 10) - parseInt(a, 10));
 
-  const currentStock = latestResponse?.stocks?.[0];
+  const stocksList: any[] = latestResponse?.stocks || [];
+  const currentStock =
+    stocksList.find((st) => st.stock_id === activeStockId) || stocksList[0];
   const currentHorizonData = currentStock?.horizons?.[predictSubTab];
   const consensus = currentHorizonData?.consensus || {};
   const methodsList: any[] = currentHorizonData?.predictions_by_method || [];
+
+  // Collect all distinct prediction methods present across the loaded stocks for the active horizon
+  const availableMethodsInResult: Array<{
+    model_key: string;
+    model_name: string;
+    model_type: string;
+  }> = (() => {
+    const map = new Map<
+      string,
+      { model_key: string; model_name: string; model_type: string }
+    >();
+    for (const st of stocksList) {
+      const mArr: any[] = st.horizons?.[predictSubTab]?.predictions_by_method || [];
+      for (const m of mArr) {
+        if (m.model_key && !map.has(m.model_key)) {
+          map.set(m.model_key, {
+            model_key: String(m.model_key),
+            model_name: String(m.model_name || m.model_key),
+            model_type: String(m.model_type || "regression"),
+          });
+        }
+      }
+    }
+    return Array.from(map.values());
+  })();
+
+  const selectedSingleMethodMeta =
+    activeMethodFilter !== "ALL"
+      ? availableMethodsInResult.find(
+          (m) => m.model_key === activeMethodFilter
+        ) || {
+          model_key: activeMethodFilter,
+          model_name: activeMethodFilter,
+          model_type: "regression",
+        }
+      : null;
+
+  const toggleTickerSort = (col: string) => {
+    if (tickerSortCol === col) {
+      setTickerSortAsc(!tickerSortAsc);
+    } else {
+      setTickerSortCol(col);
+      setTickerSortAsc(col === "ticker" || col === "stock_id");
+    }
+  };
+
+  const toggleMethodSort = (col: string) => {
+    if (methodSortCol === col) {
+      setMethodSortAsc(!methodSortAsc);
+    } else {
+      setMethodSortCol(col);
+      setMethodSortAsc(col === "rank" || col === "model_name" || col === "val_mae");
+    }
+  };
+
+  const toggleLbSort = (col: string) => {
+    if (lbSortCol === col) {
+      setLbSortAsc(!lbSortAsc);
+    } else {
+      setLbSortCol(col);
+      setLbSortAsc(col === "rank" || col === "model_name" || col === "val_mae");
+    }
+  };
+
+  const sortArrow = (activeCol: string, col: string, asc: boolean) => {
+    if (activeCol !== col) return " ⇅";
+    return asc ? " ▲" : " ▼";
+  };
+
+  // Build All-Tickers Overview rows for the active horizon tab (supporting either Consensus across all methods OR a single selected method)
+  const tickerOverviewRows = stocksList
+    .map((st) => {
+      const hData = st.horizons?.[predictSubTab] || {};
+      const c = hData.consensus || {};
+      const predsByMethod: any[] = hData.predictions_by_method || [];
+      const singleMethodPred =
+        activeMethodFilter !== "ALL"
+          ? predsByMethod.find((m) => m.model_key === activeMethodFilter)
+          : null;
+      const best =
+        singleMethodPred ||
+        c.best_ranked_model_pick ||
+        (predsByMethod[0] ?? null);
+      const tMeta = availableStocksMeta.find((m) => m.stock_id === st.stock_id);
+      const tickerStr = st.ticker || tMeta?.ticker || `ID#${st.stock_id}`;
+      const nameStr = st.name || tMeta?.name || tickerStr;
+
+      if (activeMethodFilter !== "ALL" && !singleMethodPred) {
+        return null;
+      }
+
+      const effRet = singleMethodPred
+        ? Number(singleMethodPred.predicted_return ?? 0)
+        : Number(c.mean_predicted_return ?? 0);
+      const effRetPct = singleMethodPred
+        ? String(singleMethodPred.predicted_return_pct || "0.00%")
+        : String(c.mean_predicted_return_pct || "0.00%");
+      const effMedRet = singleMethodPred
+        ? Number(singleMethodPred.predicted_return ?? 0)
+        : Number(c.median_predicted_return ?? 0);
+      const effMedRetPct = singleMethodPred
+        ? String(singleMethodPred.predicted_return_pct || "0.00%")
+        : String(c.median_predicted_return_pct || "0.00%");
+      const effDir = singleMethodPred
+        ? String(singleMethodPred.predicted_direction || "UP")
+        : String(c.majority_direction || "UP");
+      const effDirAgree = singleMethodPred
+        ? 1.0
+        : Number(c.direction_agreement_ratio ?? 0);
+      const effCat = singleMethodPred
+        ? Number(singleMethodPred.predicted_category ?? 3)
+        : Number(c.majority_vote_category ?? 3);
+      const effCatLabel = singleMethodPred
+        ? String(
+            singleMethodPred.category_label ||
+              `Cat ${singleMethodPred.predicted_category ?? 3}`
+          )
+        : String(
+            c.majority_vote_category_label ||
+              `Cat ${c.majority_vote_category ?? 3}`
+          );
+      const effCatAgree = singleMethodPred
+        ? 1.0
+        : Number(c.category_agreement_ratio ?? 0);
+
+      const closeNum = st.close !== null && st.close !== undefined ? Number(st.close) : null;
+      const predPrice =
+        closeNum !== null
+          ? Number((closeNum * (1.0 + effRet)).toFixed(4))
+          : null;
+      const predPriceChange =
+        closeNum !== null ? Number((closeNum * effRet).toFixed(4)) : null;
+
+      return {
+        stock_id: st.stock_id,
+        ticker: tickerStr,
+        name: nameStr,
+        close: closeNum,
+        predicted_price: predPrice,
+        predicted_price_change: predPriceChange,
+        datetime: st.datetime,
+        methods_count: singleMethodPred ? 1 : hData.methods_count || 0,
+        mean_predicted_return: effRet,
+        mean_predicted_return_pct: effRetPct,
+        median_predicted_return: effMedRet,
+        median_predicted_return_pct: effMedRetPct,
+        majority_direction: effDir,
+        direction_agreement_ratio: effDirAgree,
+        majority_vote_category: effCat,
+        majority_vote_category_label: effCatLabel,
+        category_agreement_ratio: effCatAgree,
+        best_model_name: best?.model_name || "—",
+        best_model_key: best?.model_key || "",
+        best_model_return: best?.predicted_return ?? 0,
+        best_model_return_pct: best?.predicted_return_pct || "—",
+        best_model_category: best?.predicted_category ?? null,
+        single_method_val_cat_acc: singleMethodPred?.val_category_accuracy ?? null,
+        single_method_val_dir_acc: singleMethodPred?.val_direction_accuracy ?? null,
+        single_method_val_mae: singleMethodPred?.val_mae ?? null,
+      };
+    })
+    .filter((row): row is NonNullable<typeof row> => row !== null)
+    .filter((row) => {
+      if (tickerSearchQuery.trim()) {
+        const q = tickerSearchQuery.trim().toLowerCase();
+        const match =
+          row.ticker.toLowerCase().includes(q) ||
+          row.name.toLowerCase().includes(q) ||
+          String(row.stock_id).includes(q);
+        if (!match) return false;
+      }
+      if (directionFilter !== "ALL" && row.majority_direction !== directionFilter) {
+        return false;
+      }
+      if (
+        categoryFilter !== "ALL" &&
+        String(row.majority_vote_category) !== categoryFilter
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a: any, b: any) => {
+      const va = a[tickerSortCol];
+      const vb = b[tickerSortCol];
+      if (typeof va === "string" && typeof vb === "string") {
+        return tickerSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+      }
+      const na = Number(va ?? 0);
+      const nb = Number(vb ?? 0);
+      return tickerSortAsc ? na - nb : nb - na;
+    });
+
+  // Build filtered & sorted methods rows for the active stock (including predicted_price and predicted_price_change)
+  const currentStockClose =
+    currentStock?.close !== null && currentStock?.close !== undefined
+      ? Number(currentStock.close)
+      : null;
+
+  const filteredSortedMethods = [...methodsList]
+    .map((m) => {
+      const pRet = Number(m.predicted_return ?? 0);
+      const pPrice =
+        m.predicted_price !== null && m.predicted_price !== undefined
+          ? Number(m.predicted_price)
+          : currentStockClose !== null
+          ? Number((currentStockClose * (1.0 + pRet)).toFixed(4))
+          : null;
+      const pChange =
+        m.predicted_price_change !== null &&
+        m.predicted_price_change !== undefined
+          ? Number(m.predicted_price_change)
+          : currentStockClose !== null
+          ? Number((currentStockClose * pRet).toFixed(4))
+          : null;
+      return {
+        ...m,
+        predicted_price: pPrice,
+        predicted_price_change: pChange,
+      };
+    })
+    .filter((m) => {
+      if (
+        activeMethodFilter !== "ALL" &&
+        m.model_key !== activeMethodFilter
+      ) {
+        return false;
+      }
+      if (methodSearchQuery.trim()) {
+        const q = methodSearchQuery.trim().toLowerCase();
+        if (
+          !String(m.model_name).toLowerCase().includes(q) &&
+          !String(m.model_key).toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
+      if (methodTypeFilter !== "ALL" && m.model_type !== methodTypeFilter) {
+        return false;
+      }
+      if (
+        directionFilter !== "ALL" &&
+        m.predicted_direction !== directionFilter
+      ) {
+        return false;
+      }
+      if (
+        categoryFilter !== "ALL" &&
+        String(m.predicted_category) !== categoryFilter
+      ) {
+        return false;
+      }
+      return true;
+    })
+    .sort((a: any, b: any) => {
+      const va = a[methodSortCol];
+      const vb = b[methodSortCol];
+      if (typeof va === "string" && typeof vb === "string") {
+        return methodSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+      }
+      const na = Number(va ?? (methodSortAsc ? 9999 : -9999));
+      const nb = Number(vb ?? (methodSortAsc ? 9999 : -9999));
+      return methodSortAsc ? na - nb : nb - na;
+    });
 
   const leaderboardRows: any[] = [];
   if (latestResponse?.leaderboard) {
@@ -958,6 +1298,59 @@ export default function HomePage() {
       }
     }
   }
+
+  const filteredSortedLeaderboard = [...leaderboardRows]
+    .filter((r) => {
+      if (activeMethodFilter !== "ALL" && r.model_key !== activeMethodFilter)
+        return false;
+      if (lbHorizonFilter !== "ALL" && r.hKey !== lbHorizonFilter) return false;
+      if (methodTypeFilter !== "ALL" && r.model_type !== methodTypeFilter)
+        return false;
+      if (methodSearchQuery.trim()) {
+        const q = methodSearchQuery.trim().toLowerCase();
+        if (
+          !String(r.model_name).toLowerCase().includes(q) &&
+          !String(r.model_key).toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .sort((a: any, b: any) => {
+      const va = a[lbSortCol];
+      const vb = b[lbSortCol];
+      if (typeof va === "string" && typeof vb === "string") {
+        return lbSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+      }
+      const na = Number(va ?? (lbSortAsc ? 9999 : -9999));
+      const nb = Number(vb ?? (lbSortAsc ? 9999 : -9999));
+      return lbSortAsc ? na - nb : nb - na;
+    });
+
+  // Aggregate summary across all predicted stocks when viewing All-Tickers Overview
+  const allTickersStats = (() => {
+    if (tickerOverviewRows.length === 0) return null;
+    const upCnt = tickerOverviewRows.filter(
+      (r) => r.majority_direction === "UP"
+    ).length;
+    const downCnt = tickerOverviewRows.length - upCnt;
+    const avgRet =
+      tickerOverviewRows.reduce((acc, r) => acc + r.mean_predicted_return, 0) /
+      tickerOverviewRows.length;
+    const topBull = [...tickerOverviewRows].sort(
+      (a, b) => b.mean_predicted_return - a.mean_predicted_return
+    )[0];
+    const topBear = [...tickerOverviewRows].sort(
+      (a, b) => a.mean_predicted_return - b.mean_predicted_return
+    )[0];
+    const catDist: Record<number, number> = {};
+    for (const r of tickerOverviewRows) {
+      catDist[r.majority_vote_category] =
+        (catDist[r.majority_vote_category] || 0) + 1;
+    }
+    return { upCnt, downCnt, avgRet, topBull, topBear, catDist };
+  })();
 
   const fmtPct = (v: any) =>
     v !== null && v !== undefined ? `${(Number(v) * 100).toFixed(1)}%` : "—";
@@ -977,34 +1370,46 @@ export default function HomePage() {
           <button
             className={`nav-btn ${activePage === "predict" ? "active" : ""}`}
             onClick={() => setActivePage("predict")}
+            title="Switch to Predict & Compare workspace to run single-method or 29-method forecasts and inspect predicted prices across all valid tickers"
           >
             1. Predict &amp; Compare
           </button>
           <button
             className={`nav-btn ${activePage === "train" ? "active" : ""}`}
             onClick={() => setActivePage("train")}
+            title="Switch to Train, Splits & Categories workspace to configure return thresholds and trigger walk-forward model training"
           >
             2. Train, Splits &amp; Categories
           </button>
           <button
             className={`nav-btn ${activePage === "data" ? "active" : ""}`}
             onClick={() => setActivePage("data")}
+            title="Switch to Stocks, Prices & Indicators workspace to pull Yfinance data, compute technical indicators, and inspect PostgreSQL tables"
           >
             3. Stocks, Prices &amp; Indicators
           </button>
           <button
             className={`nav-btn ${activePage === "logs" ? "active" : ""}`}
             onClick={() => setActivePage("logs")}
+            title="Switch to Live Logs & JSON workspace to view real-time MQTT telemetry logs and raw JSON payloads"
           >
             4. Live Logs &amp; JSON ({logs.length})
           </button>
         </nav>
 
         <div className="header-actions">
-          <button className="btn btn-secondary btn-sm" onClick={loadConfig}>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={loadConfig}
+            title="Query ModelService via MQTT (GET /models/config) to synchronize active return category thresholds, available dataframes, and default horizons"
+          >
             Sync Config
           </button>
-          <button className="btn btn-secondary btn-sm" onClick={fetchLatestResult}>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={fetchLatestResult}
+            title="Fetch the most recent cached MQTT response from DBAccessService (GET /models/result/latest) without re-running models"
+          >
             Latest Reply
           </button>
         </div>
@@ -1053,25 +1458,61 @@ export default function HomePage() {
             </div>
             <div className="panel-scroll">
               <div className="form-group">
-                <label>Ticker or Stock ID</label>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: "0.28rem",
+                  }}
+                >
+                  <label style={{ marginBottom: 0 }}>
+                    Ticker or Stock ID{" "}
+                    <span className="muted" style={{ textTransform: "none" }}>
+                      (Empty = ALL Valid)
+                    </span>
+                  </label>
+                  {(tickerInput || stockIdInput) && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ padding: "0.12rem 0.45rem", fontSize: "0.68rem" }}
+                      onClick={() => {
+                        setTickerInput("");
+                        setStockIdInput("");
+                      }}
+                      title="Clear the selected ticker/stock ID so predictions run across ALL valid tickers in PostgreSQL"
+                    >
+                      ✕ Clear (All Tickers)
+                    </button>
+                  )}
+                </div>
                 <div className="row-2">
                   <input
                     type="text"
                     list="tickerList"
-                    placeholder="Ticker (e.g. MAIR)"
+                    placeholder="ALL Valid Tickers (or e.g. MAIR)"
                     value={tickerInput}
                     onChange={(e) => {
-                      setTickerInput(e.target.value);
-                      setStockIdInput("");
+                      const val = e.target.value;
+                      setTickerInput(val);
+                      const found = availableStocksMeta.find(
+                        (s) => s.ticker.toLowerCase() === val.trim().toLowerCase()
+                      );
+                      setStockIdInput(found ? String(found.stock_id) : "");
                     }}
                   />
                   <input
                     type="number"
-                    placeholder="Or Stock ID (e.g. 2178)"
+                    placeholder="Or Stock ID (Empty=ALL)"
                     value={stockIdInput}
                     onChange={(e) => {
-                      setStockIdInput(e.target.value);
-                      setTickerInput("");
+                      const val = e.target.value;
+                      setStockIdInput(val);
+                      const found = availableStocksMeta.find(
+                        (s) => String(s.stock_id) === val.trim()
+                      );
+                      setTickerInput(found ? found.ticker : "");
                     }}
                   />
                   <datalist id="tickerList">
@@ -1080,6 +1521,35 @@ export default function HomePage() {
                     ))}
                   </datalist>
                 </div>
+                {!tickerInput.trim() && !stockIdInput.trim() && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "0.5rem",
+                      marginTop: "0.4rem",
+                    }}
+                  >
+                    <span className="muted" style={{ fontSize: "0.71rem" }}>
+                      Mode:{" "}
+                      <strong style={{ color: "var(--accent)" }}>
+                        All Valid Tickers ({availableStocksMeta.length || "DB"})
+                      </strong>
+                    </span>
+                    <input
+                      type="number"
+                      placeholder="Max Limit (Empty = ALL)"
+                      value={maxStocksPredict}
+                      onChange={(e) => setMaxStocksPredict(e.target.value)}
+                      style={{
+                        width: "145px",
+                        padding: "0.25rem 0.45rem",
+                        fontSize: "0.73rem",
+                      }}
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="form-group">
@@ -1173,15 +1643,21 @@ export default function HomePage() {
               <div className="btn-group" style={{ marginBottom: "0.75rem" }}>
                 <button
                   className="btn btn-primary"
-                  onClick={runSingleOrSelectedPrediction}
+                  onClick={() => runSingleOrSelectedPrediction()}
+                  title="Run prediction using the selected method above (POST /models/predict) for the chosen ticker or all valid tickers"
                 >
-                  Predict Selected
+                  {tickerInput.trim() || stockIdInput.trim()
+                    ? "Predict Selected Ticker"
+                    : "Predict All Valid Tickers"}
                 </button>
                 <button
                   className="btn btn-purple"
-                  onClick={runCompareAllMethods}
+                  onClick={() => runCompareAllMethods()}
+                  title="Run and compare all 29 regression and classification methods (POST /models/compare) for the chosen ticker or all valid tickers"
                 >
-                  Compare All 29
+                  {tickerInput.trim() || stockIdInput.trim()
+                    ? "Compare All 29 (1 Ticker)"
+                    : "Compare All 29 (All Tickers)"}
                 </button>
               </div>
 
@@ -1210,6 +1686,10 @@ export default function HomePage() {
                       predictSubTab === hk ? "active" : ""
                     }`}
                     onClick={() => setPredictSubTab(hk)}
+                    title={`View predicted prices, returns, and categories for the ${parseInt(
+                      hk,
+                      10
+                    )}-day ahead forecast horizon (${hk})`}
                   >
                     Day {parseInt(hk, 10)} Forecast ({hk})
                   </button>
@@ -1219,193 +1699,1424 @@ export default function HomePage() {
                     predictSubTab === "leaderboard" ? "active" : ""
                   }`}
                   onClick={() => setPredictSubTab("leaderboard")}
+                  title="View walk-forward validation and held-out test accuracy metrics across all evaluated methods"
                 >
                   Validation &amp; Test Leaderboard ({leaderboardRows.length})
                 </button>
               </div>
-              <span className="muted">
-                {currentStock
-                  ? `Stock ID: ${currentStock.stock_id} • Session: ${currentStock.datetime}`
-                  : "No stock loaded yet"}
-              </span>
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "0.45rem",
+                  flexWrap: "wrap",
+                }}
+              >
+                {stocksList.length > 0 && predictSubTab !== "leaderboard" && (
+                  <>
+                    <button
+                      type="button"
+                      className={`sub-tab-btn ${
+                        tableViewMode === "tickers" ? "active" : ""
+                      }`}
+                      onClick={() => setTableViewMode("tickers")}
+                      title={
+                        selectedSingleMethodMeta
+                          ? `View all ${stocksList.length} tickers' predicted prices and returns from ${selectedSingleMethodMeta.model_name}`
+                          : `View all ${stocksList.length} predicted tickers side-by-side with their latest close and predicted prices`
+                      }
+                    >
+                      {selectedSingleMethodMeta
+                        ? `All Tickers • ${selectedSingleMethodMeta.model_name} (${stocksList.length})`
+                        : `All Tickers Table (${stocksList.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      className={`sub-tab-btn ${
+                        tableViewMode === "methods" ? "active" : ""
+                      }`}
+                      onClick={() => setTableViewMode("methods")}
+                      title="Inspect all prediction methods and their predicted prices for the currently selected ticker"
+                    >
+                      Single Ticker Methods ({methodsList.length})
+                    </button>
+                  </>
+                )}
+                <span className="muted">
+                  {currentStock
+                    ? `${currentStock.ticker || `ID#${currentStock.stock_id}`}${
+                        currentStock.close !== null &&
+                        currentStock.close !== undefined
+                          ? ` (Close: ${Number(currentStock.close).toFixed(2)})`
+                          : ""
+                      } • ${currentStock.datetime}`
+                    : "No stock loaded yet"}
+                </span>
+              </div>
             </div>
 
             {predictSubTab !== "leaderboard" ? (
               <>
-                <div className="consensus-grid">
-                  <div className="stat-box">
-                    <div className="stat-label">Majority Vote Category</div>
-                    <div className="stat-value">
-                      {consensus.majority_vote_category ? (
-                        <span
-                          className={`cat-badge ${getCategoryClass(
-                            consensus.majority_vote_category,
-                            numCategories
-                          )}`}
+                {/* Interactive Toolbar: Select Single Ticker, Search, Filter Direction & Category */}
+                <div className="table-toolbar">
+                  <div className="table-toolbar-left">
+                    <select
+                      className="toolbar-select"
+                      value={
+                        tableViewMode === "tickers"
+                          ? "ALL_TICKERS_OVERVIEW"
+                          : String(currentStock?.stock_id || "")
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === "ALL_TICKERS_OVERVIEW") {
+                          setTableViewMode("tickers");
+                        } else {
+                          const sid = parseInt(val, 10);
+                          setActiveStockId(sid);
+                          setTableViewMode("methods");
+                        }
+                      }}
+                    >
+                      <option value="ALL_TICKERS_OVERVIEW">
+                        ★ View All Predicted Tickers ({stocksList.length})
+                      </option>
+                      {stocksList.map((st) => {
+                        const hInfo = st.horizons?.[predictSubTab]?.consensus;
+                        const tName = st.ticker || `ID#${st.stock_id}`;
+                        const retStr = hInfo?.mean_predicted_return_pct || "";
+                        return (
+                          <option key={st.stock_id} value={String(st.stock_id)}>
+                            {tName} (#{st.stock_id}) {retStr ? `• ${retStr}` : ""}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    {/* Method Filter Dropdown: View All Methods vs Only 1 Prediction Method across ALL Tickers */}
+                    <select
+                      className="toolbar-select"
+                      value={activeMethodFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setActiveMethodFilter(val);
+                        if (val !== "ALL" && stocksList.length > 1) {
+                          setTableViewMode("tickers");
+                        }
+                      }}
+                      title="Select a single prediction method to view all predicted prices across every ticker from that method's perspective"
+                    >
+                      <option value="ALL">
+                        ★ All Prediction Methods ({availableMethodsInResult.length || 29})
+                      </option>
+                      {availableMethodsInResult.map((m) => (
+                        <option key={m.model_key} value={m.model_key}>
+                          Method: {m.model_name} (
+                          {m.model_type === "classification" ? "CLF" : "REG"})
+                        </option>
+                      ))}
+                    </select>
+
+                    {tableViewMode === "tickers" ? (
+                      <input
+                        type="text"
+                        className="toolbar-input"
+                        placeholder="Search ticker, name or ID..."
+                        value={tickerSearchQuery}
+                        onChange={(e) => setTickerSearchQuery(e.target.value)}
+                      />
+                    ) : (
+                      <>
+                        <input
+                          type="text"
+                          className="toolbar-input"
+                          placeholder="Search method name..."
+                          value={methodSearchQuery}
+                          onChange={(e) => setMethodSearchQuery(e.target.value)}
+                        />
+                        <select
+                          className="toolbar-select"
+                          value={methodTypeFilter}
+                          onChange={(e) => setMethodTypeFilter(e.target.value)}
                         >
-                          {consensus.majority_vote_category_label ||
-                            `Cat ${consensus.majority_vote_category}`}
-                        </span>
-                      ) : (
-                        "—"
-                      )}
-                    </div>
-                    <div className="stat-sub">
-                      {currentHorizonData
-                        ? `${(
-                            (consensus.category_agreement_ratio || 0) * 100
-                          ).toFixed(0)}% agreement (${
-                            currentHorizonData.methods_count
-                          } methods)`
-                        : "Run prediction"}
-                    </div>
+                          <option value="ALL">All Types (REG + CLF)</option>
+                          <option value="regression">Regressors (REG)</option>
+                          <option value="classification">Classifiers (CLF)</option>
+                        </select>
+                      </>
+                    )}
+
+                    <select
+                      className="toolbar-select"
+                      value={directionFilter}
+                      onChange={(e) => setDirectionFilter(e.target.value)}
+                    >
+                      <option value="ALL">All Directions</option>
+                      <option value="UP">UP Only</option>
+                      <option value="DOWN">DOWN Only</option>
+                    </select>
+
+                    <select
+                      className="toolbar-select"
+                      value={categoryFilter}
+                      onChange={(e) => setCategoryFilter(e.target.value)}
+                    >
+                      <option value="ALL">All Categories (1..{numCategories})</option>
+                      {categoryBins.map((b) => (
+                        <option key={b.id} value={String(b.id)}>
+                          Cat {b.id}: {b.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
-                  <div className="stat-box">
-                    <div className="stat-label">Mean Predicted Return</div>
-                    <div className="stat-value">
-                      {consensus.mean_predicted_return !== undefined ? (
-                        <span
-                          className={
-                            consensus.mean_predicted_return >= 0
-                              ? "dir-up"
-                              : "dir-down"
-                          }
-                        >
-                          {consensus.mean_predicted_return_pct}
-                        </span>
-                      ) : (
-                        "—"
-                      )}
-                    </div>
-                    <div className="stat-sub">
-                      Median: {consensus.median_predicted_return_pct || "—"}
-                    </div>
-                  </div>
-
-                  <div className="stat-box">
-                    <div className="stat-label">Majority Direction</div>
-                    <div className="stat-value">
-                      {consensus.majority_direction ? (
-                        <span
-                          className={
-                            consensus.majority_direction === "UP"
-                              ? "dir-up"
-                              : "dir-down"
-                          }
-                        >
-                          {consensus.majority_direction} (
-                          {(
-                            (consensus.direction_agreement_ratio || 0) * 100
-                          ).toFixed(0)}
-                          %)
-                        </span>
-                      ) : (
-                        "—"
-                      )}
-                    </div>
-                    <div className="stat-sub">
-                      UP: {consensus.direction_votes?.UP || 0} | DOWN:{" "}
-                      {consensus.direction_votes?.DOWN || 0}
-                    </div>
-                  </div>
-
-                  <div className="stat-box">
-                    <div className="stat-label">Best Ranked Pick</div>
-                    <div className="stat-value">
-                      {consensus.best_ranked_model_pick
-                        ? `${consensus.best_ranked_model_pick.model_name} (${consensus.best_ranked_model_pick.predicted_return_pct})`
-                        : "—"}
-                    </div>
-                    <div className="stat-sub">
-                      {consensus.best_ranked_model_pick
-                        ? `Cat ${consensus.best_ranked_model_pick.predicted_category}: ${consensus.best_ranked_model_pick.category_label}`
-                        : "—"}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="vote-bars">
-                  {categoryBins.map((b) => {
-                    const cnt =
-                      consensus.category_votes?.[`category_${b.id}`] || 0;
-                    return (
-                      <span
-                        key={b.id}
-                        className={`cat-badge ${b.cls}`}
-                        style={{ gap: "0.4rem" }}
+                  <div className="table-toolbar-right">
+                    {activeMethodFilter !== "ALL" && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{
+                          borderColor: "var(--accent)",
+                          color: "var(--accent)",
+                        }}
+                        onClick={() => setActiveMethodFilter("ALL")}
+                        title="Clear the single-method filter and show consensus predictions across all 29 methods"
                       >
-                        <span>{b.label}</span>
-                        <strong>{cnt}</strong>
-                      </span>
-                    );
-                  })}
+                        ✕ Show All {availableMethodsInResult.length} Methods (Viewing:{" "}
+                        {selectedSingleMethodMeta?.model_name})
+                      </button>
+                    )}
+                    {(tickerSearchQuery ||
+                      methodSearchQuery ||
+                      activeMethodFilter !== "ALL" ||
+                      directionFilter !== "ALL" ||
+                      categoryFilter !== "ALL" ||
+                      methodTypeFilter !== "ALL") && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setTickerSearchQuery("");
+                          setMethodSearchQuery("");
+                          setActiveMethodFilter("ALL");
+                          setDirectionFilter("ALL");
+                          setCategoryFilter("ALL");
+                          setMethodTypeFilter("ALL");
+                        }}
+                        title="Reset all active search queries, direction filters, category filters, and method filters"
+                      >
+                        Reset Filters
+                      </button>
+                    )}
+                    {tableViewMode === "methods" && currentStock && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            const tStr =
+                              currentStock.ticker &&
+                              !String(currentStock.ticker).startsWith("ID#")
+                                ? currentStock.ticker
+                                : "";
+                            setTickerInput(tStr);
+                            setStockIdInput(String(currentStock.stock_id));
+                          }}
+                          title="Set this ticker in the left-hand Prediction Controls input box for subsequent single-stock runs"
+                        >
+                          Use Only {currentStock.ticker || `#${currentStock.stock_id}`} in Controls
+                        </button>
+                        {stocksList.length > 1 && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setTableViewMode("tickers")}
+                            title="Return to the All Tickers Overview table showing predicted prices for all stocks"
+                          >
+                            ← Back to All Tickers ({stocksList.length})
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
 
+                {tableViewMode === "tickers" ? (
+                  <>
+                    {/* Aggregate Summary across all filtered tickers */}
+                    <div className="consensus-grid">
+                      <div className="stat-box">
+                        <div className="stat-label">Predicted Tickers</div>
+                        <div className="stat-value">
+                          {tickerOverviewRows.length}{" "}
+                          <span className="muted" style={{ fontSize: "0.78rem" }}>
+                            / {stocksList.length} total
+                          </span>
+                        </div>
+                        <div className="stat-sub">
+                          Click any column header to sort or any row to inspect
+                        </div>
+                      </div>
+
+                      <div className="stat-box">
+                        <div className="stat-label">Cross-Market Mean Return</div>
+                        <div className="stat-value">
+                          {allTickersStats ? (
+                            <span
+                              className={
+                                allTickersStats.avgRet >= 0
+                                  ? "dir-up"
+                                  : "dir-down"
+                              }
+                            >
+                              {allTickersStats.avgRet >= 0 ? "+" : ""}
+                              {(allTickersStats.avgRet * 100).toFixed(2)}%
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                        <div className="stat-sub">
+                          UP: {allTickersStats?.upCnt || 0} | DOWN:{" "}
+                          {allTickersStats?.downCnt || 0}
+                        </div>
+                      </div>
+
+                      <div className="stat-box">
+                        <div className="stat-label">Top Bullish Ticker</div>
+                        <div className="stat-value">
+                          {allTickersStats?.topBull ? (
+                            <span className="dir-up">
+                              {allTickersStats.topBull.ticker} (
+                              {allTickersStats.topBull.mean_predicted_return_pct})
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                        <div className="stat-sub">
+                          {allTickersStats?.topBull
+                            ? `${allTickersStats.topBull.majority_vote_category_label}`
+                            : "—"}
+                        </div>
+                      </div>
+
+                      <div className="stat-box">
+                        <div className="stat-label">Top Bearish Ticker</div>
+                        <div className="stat-value">
+                          {allTickersStats?.topBear ? (
+                            <span className="dir-down">
+                              {allTickersStats.topBear.ticker} (
+                              {allTickersStats.topBear.mean_predicted_return_pct})
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                        <div className="stat-sub">
+                          {allTickersStats?.topBear
+                            ? `${allTickersStats.topBear.majority_vote_category_label}`
+                            : "—"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="vote-bars">
+                      {categoryBins.map((b) => {
+                        const cnt = allTickersStats?.catDist?.[b.id] || 0;
+                        return (
+                          <span
+                            key={b.id}
+                            className={`cat-badge ${b.cls}`}
+                            style={{ gap: "0.4rem", cursor: "pointer" }}
+                            onClick={() =>
+                              setCategoryFilter((prev) =>
+                                prev === String(b.id) ? "ALL" : String(b.id)
+                              )
+                            }
+                            title="Click to filter table by this category"
+                          >
+                            <span>{b.label}</span>
+                            <strong>{cnt}</strong>
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "ticker" ? "sorted-active" : ""
+                              }`}
+                              onClick={() => toggleTickerSort("ticker")}
+                            >
+                              Ticker{sortArrow(tickerSortCol, "ticker", tickerSortAsc)}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "stock_id" ? "sorted-active" : ""
+                              }`}
+                              onClick={() => toggleTickerSort("stock_id")}
+                            >
+                              ID{sortArrow(tickerSortCol, "stock_id", tickerSortAsc)}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "datetime" ? "sorted-active" : ""
+                              }`}
+                              onClick={() => toggleTickerSort("datetime")}
+                            >
+                              Session{sortArrow(tickerSortCol, "datetime", tickerSortAsc)}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "close" ? "sorted-active" : ""
+                              }`}
+                              onClick={() => toggleTickerSort("close")}
+                              title="Sort by latest closing price from PostgreSQL"
+                            >
+                              Close{sortArrow(tickerSortCol, "close", tickerSortAsc)}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "predicted_price"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleTickerSort("predicted_price")
+                              }
+                              title="Sort by predicted target price: Close × (1 + Predicted Return)"
+                            >
+                              {selectedSingleMethodMeta
+                                ? `${selectedSingleMethodMeta.model_name} Pred Price`
+                                : "Pred Price"}
+                              {sortArrow(
+                                tickerSortCol,
+                                "predicted_price",
+                                tickerSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "predicted_price_change"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleTickerSort("predicted_price_change")
+                              }
+                              title="Sort by predicted price delta (Pred Price - Close)"
+                            >
+                              Price Δ
+                              {sortArrow(
+                                tickerSortCol,
+                                "predicted_price_change",
+                                tickerSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "mean_predicted_return"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleTickerSort("mean_predicted_return")
+                              }
+                              title="Sort by predicted percentage return"
+                            >
+                              {selectedSingleMethodMeta
+                                ? `${selectedSingleMethodMeta.model_name} Return`
+                                : "Mean Return"}
+                              {sortArrow(
+                                tickerSortCol,
+                                "mean_predicted_return",
+                                tickerSortAsc
+                              )}
+                            </th>
+                            {!selectedSingleMethodMeta && (
+                              <th
+                                className={`sortable-th ${
+                                  tickerSortCol === "median_predicted_return"
+                                    ? "sorted-active"
+                                    : ""
+                                }`}
+                                onClick={() =>
+                                  toggleTickerSort("median_predicted_return")
+                                }
+                                title="Sort by median predicted return across all methods"
+                              >
+                                Median Return
+                                {sortArrow(
+                                  tickerSortCol,
+                                  "median_predicted_return",
+                                  tickerSortAsc
+                                )}
+                              </th>
+                            )}
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "majority_direction"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleTickerSort("majority_direction")
+                              }
+                            >
+                              Dir
+                              {sortArrow(
+                                tickerSortCol,
+                                "majority_direction",
+                                tickerSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "majority_vote_category"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleTickerSort("majority_vote_category")
+                              }
+                            >
+                              {selectedSingleMethodMeta
+                                ? "Predicted Category"
+                                : "Majority Category"}
+                              {sortArrow(
+                                tickerSortCol,
+                                "majority_vote_category",
+                                tickerSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "category_agreement_ratio"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleTickerSort("category_agreement_ratio")
+                              }
+                            >
+                              Cat Agree
+                              {sortArrow(
+                                tickerSortCol,
+                                "category_agreement_ratio",
+                                tickerSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                tickerSortCol === "best_model_return"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleTickerSort("best_model_return")
+                              }
+                            >
+                              Best Pick
+                              {sortArrow(
+                                tickerSortCol,
+                                "best_model_return",
+                                tickerSortAsc
+                              )}
+                            </th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {tickerOverviewRows.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={11}
+                                className="muted"
+                                style={{ textAlign: "center", padding: "2rem" }}
+                              >
+                                {stocksList.length === 0
+                                  ? 'Leave Ticker empty and click "Predict All Valid Tickers" or "Compare All 29" to predict all valid stocks.'
+                                  : "No tickers match the current search/filter criteria."}
+                              </td>
+                            </tr>
+                          ) : (
+                            tickerOverviewRows.map((r) => {
+                              const retClass =
+                                r.mean_predicted_return >= 0
+                                  ? "dir-up"
+                                  : "dir-down";
+                              const medClass =
+                                r.median_predicted_return >= 0
+                                  ? "dir-up"
+                                  : "dir-down";
+                              const dirClass =
+                                r.majority_direction === "UP"
+                                  ? "dir-up"
+                                  : "dir-down";
+                              const catClass = getCategoryClass(
+                                r.majority_vote_category,
+                                numCategories
+                              );
+                              const isSelected = r.stock_id === activeStockId;
+
+                              return (
+                                <tr
+                                  key={r.stock_id}
+                                  className={`clickable-row ${
+                                    isSelected ? "selected-row" : ""
+                                  }`}
+                                  onClick={() => {
+                                    setActiveStockId(r.stock_id);
+                                    setTableViewMode("methods");
+                                  }}
+                                  title="Click to inspect all method predictions for this ticker"
+                                >
+                                  <td>
+                                    <strong>{r.ticker}</strong>
+                                    {r.name && r.name !== r.ticker && (
+                                      <div
+                                        className="muted"
+                                        style={{
+                                          fontSize: "0.68rem",
+                                          maxWidth: "150px",
+                                          overflow: "hidden",
+                                          textOverflow: "ellipsis",
+                                          whiteSpace: "nowrap",
+                                        }}
+                                      >
+                                        {r.name}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td>#{r.stock_id}</td>
+                                  <td>{r.datetime}</td>
+                                  <td>
+                                    {r.close !== null
+                                      ? Number(r.close).toFixed(2)
+                                      : "—"}
+                                  </td>
+                                  <td className={retClass}>
+                                    <strong>
+                                      {r.predicted_price !== null
+                                        ? Number(r.predicted_price).toFixed(2)
+                                        : "—"}
+                                    </strong>
+                                  </td>
+                                  <td className={retClass}>
+                                    {r.predicted_price_change !== null
+                                      ? `${
+                                          r.predicted_price_change >= 0
+                                            ? "+"
+                                            : ""
+                                        }${Number(
+                                          r.predicted_price_change
+                                        ).toFixed(2)}`
+                                      : "—"}
+                                  </td>
+                                  <td className={retClass}>
+                                    {r.mean_predicted_return_pct}
+                                  </td>
+                                  {!selectedSingleMethodMeta && (
+                                    <td className={medClass}>
+                                      {r.median_predicted_return_pct}
+                                    </td>
+                                  )}
+                                  <td className={dirClass}>
+                                    {r.majority_direction} (
+                                    {(
+                                      r.direction_agreement_ratio * 100
+                                    ).toFixed(0)}
+                                    %)
+                                  </td>
+                                  <td>
+                                    <span className={`cat-badge ${catClass}`}>
+                                      {r.majority_vote_category_label}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    {(r.category_agreement_ratio * 100).toFixed(
+                                      0
+                                    )}
+                                    % ({r.methods_count})
+                                  </td>
+                                  <td>
+                                    <strong>{r.best_model_name}</strong> (
+                                    <span
+                                      className={
+                                        r.best_model_return >= 0
+                                          ? "dir-up"
+                                          : "dir-down"
+                                      }
+                                    >
+                                      {r.best_model_return_pct}
+                                    </span>
+                                    )
+                                  </td>
+                                  <td
+                                    onClick={(e) => e.stopPropagation()}
+                                    style={{ whiteSpace: "nowrap" }}
+                                  >
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      style={{
+                                        padding: "0.18rem 0.45rem",
+                                        fontSize: "0.7rem",
+                                        marginRight: "0.3rem",
+                                      }}
+                                      onClick={() => {
+                                        setActiveStockId(r.stock_id);
+                                        setTableViewMode("methods");
+                                      }}
+                                      title={`View all 29 method predictions and predicted prices for ${r.ticker}`}
+                                    >
+                                      Methods
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary btn-sm"
+                                      style={{
+                                        padding: "0.18rem 0.45rem",
+                                        fontSize: "0.7rem",
+                                      }}
+                                      onClick={() => {
+                                        const cleanTicker = !r.ticker.startsWith(
+                                          "ID#"
+                                        )
+                                          ? r.ticker
+                                          : "";
+                                        setTickerInput(cleanTicker);
+                                        setStockIdInput(String(r.stock_id));
+                                        runCompareAllMethods({
+                                          horizons: selectedHorizons,
+                                          thresholds: parseThresholds(),
+                                          include_metrics: true,
+                                          stock_id: r.stock_id,
+                                          ...(cleanTicker
+                                            ? { ticker: cleanTicker }
+                                            : {}),
+                                        });
+                                      }}
+                                      title={`Isolate ${r.ticker} (#${r.stock_id}) and run a dedicated 29-method comparison for only this stock`}
+                                    >
+                                      Only This
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Single Ticker Consensus & Method Comparison Table */}
+                    <div className="consensus-grid">
+                      <div className="stat-box">
+                        <div className="stat-label">Majority Vote Category</div>
+                        <div className="stat-value">
+                          {consensus.majority_vote_category ? (
+                            <span
+                              className={`cat-badge ${getCategoryClass(
+                                consensus.majority_vote_category,
+                                numCategories
+                              )}`}
+                            >
+                              {consensus.majority_vote_category_label ||
+                                `Cat ${consensus.majority_vote_category}`}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                        <div className="stat-sub">
+                          {currentHorizonData
+                            ? `${(
+                                (consensus.category_agreement_ratio || 0) * 100
+                              ).toFixed(0)}% agreement (${
+                                currentHorizonData.methods_count
+                              } methods)`
+                            : "Run prediction"}
+                        </div>
+                      </div>
+
+                      <div className="stat-box">
+                        <div className="stat-label">Mean Predicted Return &amp; Price</div>
+                        <div className="stat-value">
+                          {consensus.mean_predicted_return !== undefined ? (
+                            <span
+                              className={
+                                consensus.mean_predicted_return >= 0
+                                  ? "dir-up"
+                                  : "dir-down"
+                              }
+                            >
+                              {consensus.mean_predicted_return_pct}
+                              {currentStockClose !== null
+                                ? ` → ${(
+                                    currentStockClose *
+                                    (1.0 + Number(consensus.mean_predicted_return))
+                                  ).toFixed(2)}`
+                                : ""}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                        <div className="stat-sub">
+                          Close:{" "}
+                          {currentStockClose !== null
+                            ? currentStockClose.toFixed(2)
+                            : "—"}{" "}
+                          • Median: {consensus.median_predicted_return_pct || "—"}
+                        </div>
+                      </div>
+
+                      <div className="stat-box">
+                        <div className="stat-label">Majority Direction</div>
+                        <div className="stat-value">
+                          {consensus.majority_direction ? (
+                            <span
+                              className={
+                                consensus.majority_direction === "UP"
+                                  ? "dir-up"
+                                  : "dir-down"
+                              }
+                            >
+                              {consensus.majority_direction} (
+                              {(
+                                (consensus.direction_agreement_ratio || 0) * 100
+                              ).toFixed(0)}
+                              %)
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </div>
+                        <div className="stat-sub">
+                          UP: {consensus.direction_votes?.UP || 0} | DOWN:{" "}
+                          {consensus.direction_votes?.DOWN || 0}
+                        </div>
+                      </div>
+
+                      <div className="stat-box">
+                        <div className="stat-label">Best Ranked Pick</div>
+                        <div className="stat-value">
+                          {consensus.best_ranked_model_pick
+                            ? `${consensus.best_ranked_model_pick.model_name} (${consensus.best_ranked_model_pick.predicted_return_pct})`
+                            : "—"}
+                        </div>
+                        <div className="stat-sub">
+                          {consensus.best_ranked_model_pick
+                            ? `Cat ${consensus.best_ranked_model_pick.predicted_category}: ${consensus.best_ranked_model_pick.category_label}`
+                            : "—"}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="vote-bars">
+                      {categoryBins.map((b) => {
+                        const cnt =
+                          consensus.category_votes?.[`category_${b.id}`] || 0;
+                        return (
+                          <span
+                            key={b.id}
+                            className={`cat-badge ${b.cls}`}
+                            style={{ gap: "0.4rem", cursor: "pointer" }}
+                            onClick={() =>
+                              setCategoryFilter((prev) =>
+                                prev === String(b.id) ? "ALL" : String(b.id)
+                              )
+                            }
+                            title="Click to filter methods by this category"
+                          >
+                            <span>{b.label}</span>
+                            <strong>{cnt}</strong>
+                          </span>
+                        );
+                      })}
+                    </div>
+
+                    <div className="table-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "rank" ? "sorted-active" : ""
+                              }`}
+                              onClick={() => toggleMethodSort("rank")}
+                            >
+                              Rank{sortArrow(methodSortCol, "rank", methodSortAsc)}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "model_name"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() => toggleMethodSort("model_name")}
+                            >
+                              Method
+                              {sortArrow(
+                                methodSortCol,
+                                "model_name",
+                                methodSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "model_type"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() => toggleMethodSort("model_type")}
+                            >
+                              Type
+                              {sortArrow(
+                                methodSortCol,
+                                "model_type",
+                                methodSortAsc
+                              )}
+                            </th>
+                            <th>Close</th>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "predicted_price"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleMethodSort("predicted_price")
+                              }
+                              title="Sort by predicted target price: Close × (1 + Predicted Return)"
+                            >
+                              Pred Price
+                              {sortArrow(
+                                methodSortCol,
+                                "predicted_price",
+                                methodSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "predicted_return"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleMethodSort("predicted_return")
+                              }
+                            >
+                              Pred Return
+                              {sortArrow(
+                                methodSortCol,
+                                "predicted_return",
+                                methodSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "predicted_direction"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleMethodSort("predicted_direction")
+                              }
+                            >
+                              Dir
+                              {sortArrow(
+                                methodSortCol,
+                                "predicted_direction",
+                                methodSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "predicted_category"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleMethodSort("predicted_category")
+                              }
+                            >
+                              Category
+                              {sortArrow(
+                                methodSortCol,
+                                "predicted_category",
+                                methodSortAsc
+                              )}
+                            </th>
+                            <th>Class Probabilities</th>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "val_category_accuracy"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleMethodSort("val_category_accuracy")
+                              }
+                            >
+                              Val Cat Acc
+                              {sortArrow(
+                                methodSortCol,
+                                "val_category_accuracy",
+                                methodSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "val_direction_accuracy"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() =>
+                                toggleMethodSort("val_direction_accuracy")
+                              }
+                            >
+                              Val Dir Acc
+                              {sortArrow(
+                                methodSortCol,
+                                "val_direction_accuracy",
+                                methodSortAsc
+                              )}
+                            </th>
+                            <th
+                              className={`sortable-th ${
+                                methodSortCol === "val_mae"
+                                  ? "sorted-active"
+                                  : ""
+                              }`}
+                              onClick={() => toggleMethodSort("val_mae")}
+                            >
+                              Val MAE
+                              {sortArrow(methodSortCol, "val_mae", methodSortAsc)}
+                            </th>
+                            <th>Val F1{sortArrow(methodSortCol, "val_macro_f1", methodSortAsc)}</th>
+                            <th>Isolate</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredSortedMethods.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={12}
+                                className="muted"
+                                style={{ textAlign: "center", padding: "2rem" }}
+                              >
+                                {methodsList.length === 0
+                                  ? 'Click "Predict" or "Compare All 29" on the left to view predictions.'
+                                  : "No methods match the current filter criteria."}
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredSortedMethods.map((m, idx) => {
+                              const isReg = m.model_type === "regression";
+                              const retClass =
+                                m.predicted_return >= 0 ? "dir-up" : "dir-down";
+                              const dirClass =
+                                m.predicted_direction === "UP"
+                                  ? "dir-up"
+                                  : "dir-down";
+                              const catClass = getCategoryClass(
+                                m.predicted_category,
+                                numCategories
+                              );
+                              const isOnlyThisMethod =
+                                activeMethodFilter === m.model_key;
+
+                              let probaNode: React.ReactNode = (
+                                <span className="muted">Derived</span>
+                              );
+                              if (m.category_probabilities) {
+                                probaNode = Object.entries(
+                                  m.category_probabilities
+                                )
+                                  .map(
+                                    ([k, v]) =>
+                                      `C${k.replace("category_", "")}:${(
+                                        Number(v) * 100
+                                      ).toFixed(0)}%`
+                                  )
+                                  .join(" ");
+                              }
+
+                              return (
+                                <tr
+                                  key={m.model_key}
+                                  className={`clickable-row ${
+                                    isOnlyThisMethod ? "selected-row" : ""
+                                  }`}
+                                  onClick={() =>
+                                    setActiveMethodFilter((prev) =>
+                                      prev === m.model_key ? "ALL" : m.model_key
+                                    )
+                                  }
+                                  title="Click to isolate only this prediction method (or click again to show all)"
+                                >
+                                  <td>
+                                    <strong>#{m.rank || idx + 1}</strong>
+                                  </td>
+                                  <td>
+                                    <strong>{m.model_name}</strong>
+                                  </td>
+                                  <td>
+                                    <span
+                                      className={`type-pill ${
+                                        isReg ? "type-reg" : "type-clf"
+                                      }`}
+                                    >
+                                      {isReg ? "REG" : "CLF"}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    {currentStockClose !== null
+                                      ? currentStockClose.toFixed(2)
+                                      : "—"}
+                                  </td>
+                                  <td className={retClass}>
+                                    <strong>
+                                      {m.predicted_price !== null &&
+                                      m.predicted_price !== undefined
+                                        ? Number(m.predicted_price).toFixed(2)
+                                        : "—"}
+                                    </strong>
+                                    {m.predicted_price_change !== null &&
+                                      m.predicted_price_change !== undefined && (
+                                        <span
+                                          className="muted"
+                                          style={{
+                                            marginLeft: "0.28rem",
+                                            fontSize: "0.68rem",
+                                          }}
+                                        >
+                                          ({m.predicted_price_change >= 0 ? "+" : ""}
+                                          {Number(
+                                            m.predicted_price_change
+                                          ).toFixed(2)}
+                                          )
+                                        </span>
+                                      )}
+                                  </td>
+                                  <td className={retClass}>
+                                    {m.predicted_return_pct}
+                                  </td>
+                                  <td className={dirClass}>
+                                    {m.predicted_direction}
+                                  </td>
+                                  <td>
+                                    <span className={`cat-badge ${catClass}`}>
+                                      {m.category_label}
+                                    </span>
+                                  </td>
+                                  <td style={{ fontSize: "0.71rem" }}>
+                                    {probaNode}
+                                  </td>
+                                  <td>{fmtPct(m.val_category_accuracy)}</td>
+                                  <td>{fmtPct(m.val_direction_accuracy)}</td>
+                                  <td>{fmtNum(m.val_mae)}</td>
+                                  <td>{fmtNum(m.val_macro_f1)}</td>
+                                  <td
+                                    onClick={(e) => e.stopPropagation()}
+                                    style={{ whiteSpace: "nowrap" }}
+                                  >
+                                    <button
+                                      type="button"
+                                      className={`btn btn-sm ${
+                                        isOnlyThisMethod
+                                          ? "btn-primary"
+                                          : "btn-secondary"
+                                      }`}
+                                      style={{
+                                        padding: "0.16rem 0.45rem",
+                                        fontSize: "0.69rem",
+                                        marginRight: "0.28rem",
+                                      }}
+                                      onClick={() => {
+                                        setActiveMethodFilter((prev) =>
+                                          prev === m.model_key
+                                            ? "ALL"
+                                            : m.model_key
+                                        );
+                                        setSelectedModel(m.model_key);
+                                      }}
+                                      title={`Filter this table to view only ${m.model_name}`}
+                                    >
+                                      {isOnlyThisMethod
+                                        ? "Showing All"
+                                        : "Only This"}
+                                    </button>
+                                    {stocksList.length > 1 && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-purple btn-sm"
+                                        style={{
+                                          padding: "0.16rem 0.45rem",
+                                          fontSize: "0.69rem",
+                                        }}
+                                        onClick={() => {
+                                          setActiveMethodFilter(m.model_key);
+                                          setSelectedModel(m.model_key);
+                                          setTableViewMode("tickers");
+                                        }}
+                                        title={`Switch to the All Tickers table and view all ${stocksList.length} predicted prices from ${m.model_name}'s perspective`}
+                                      >
+                                        All Tickers Prices ({stocksList.length})
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="table-toolbar">
+                  <div className="table-toolbar-left">
+                    <select
+                      className="toolbar-select"
+                      value={activeMethodFilter}
+                      onChange={(e) => setActiveMethodFilter(e.target.value)}
+                    >
+                      <option value="ALL">
+                        ★ All Prediction Methods ({availableMethodsInResult.length || 29})
+                      </option>
+                      {availableMethodsInResult.map((m) => (
+                        <option key={m.model_key} value={m.model_key}>
+                          Method: {m.model_name} (
+                          {m.model_type === "classification" ? "CLF" : "REG"})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      className="toolbar-input"
+                      placeholder="Search method..."
+                      value={methodSearchQuery}
+                      onChange={(e) => setMethodSearchQuery(e.target.value)}
+                    />
+                    <select
+                      className="toolbar-select"
+                      value={lbHorizonFilter}
+                      onChange={(e) => setLbHorizonFilter(e.target.value)}
+                    >
+                      <option value="ALL">All Horizons</option>
+                      {availableHorizonKeys.map((hk) => (
+                        <option key={hk} value={hk}>
+                          Horizon {hk}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className="toolbar-select"
+                      value={methodTypeFilter}
+                      onChange={(e) => setMethodTypeFilter(e.target.value)}
+                    >
+                      <option value="ALL">All Types (REG + CLF)</option>
+                      <option value="regression">Regressors (REG)</option>
+                      <option value="classification">Classifiers (CLF)</option>
+                    </select>
+                  </div>
+                </div>
                 <div className="table-scroll">
                   <table>
                     <thead>
                       <tr>
-                        <th>Rank</th>
-                        <th>Method</th>
-                        <th>Type</th>
-                        <th>Pred Return</th>
-                        <th>Dir</th>
-                        <th>Category</th>
-                        <th>Class Probabilities</th>
-                        <th>Val Cat Acc</th>
-                        <th>Val Dir Acc</th>
-                        <th>Val MAE</th>
-                        <th>Val F1</th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "rank" ? "sorted-active" : ""
+                          }`}
+                          onClick={() => toggleLbSort("rank")}
+                        >
+                          Rank{sortArrow(lbSortCol, "rank", lbSortAsc)}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "model_name" ? "sorted-active" : ""
+                          }`}
+                          onClick={() => toggleLbSort("model_name")}
+                        >
+                          Method{sortArrow(lbSortCol, "model_name", lbSortAsc)}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "model_type" ? "sorted-active" : ""
+                          }`}
+                          onClick={() => toggleLbSort("model_type")}
+                        >
+                          Type{sortArrow(lbSortCol, "model_type", lbSortAsc)}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "hKey" ? "sorted-active" : ""
+                          }`}
+                          onClick={() => toggleLbSort("hKey")}
+                        >
+                          Horizon{sortArrow(lbSortCol, "hKey", lbSortAsc)}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "selection_score"
+                              ? "sorted-active"
+                              : ""
+                          }`}
+                          onClick={() => toggleLbSort("selection_score")}
+                        >
+                          Score
+                          {sortArrow(lbSortCol, "selection_score", lbSortAsc)}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "val_category_accuracy"
+                              ? "sorted-active"
+                              : ""
+                          }`}
+                          onClick={() => toggleLbSort("val_category_accuracy")}
+                        >
+                          Val Cat Acc
+                          {sortArrow(
+                            lbSortCol,
+                            "val_category_accuracy",
+                            lbSortAsc
+                          )}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "val_within_1_category_accuracy"
+                              ? "sorted-active"
+                              : ""
+                          }`}
+                          onClick={() =>
+                            toggleLbSort("val_within_1_category_accuracy")
+                          }
+                        >
+                          Val ±1 Acc
+                          {sortArrow(
+                            lbSortCol,
+                            "val_within_1_category_accuracy",
+                            lbSortAsc
+                          )}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "val_macro_f1" ? "sorted-active" : ""
+                          }`}
+                          onClick={() => toggleLbSort("val_macro_f1")}
+                        >
+                          Val Macro F1
+                          {sortArrow(lbSortCol, "val_macro_f1", lbSortAsc)}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "val_cohen_kappa"
+                              ? "sorted-active"
+                              : ""
+                          }`}
+                          onClick={() => toggleLbSort("val_cohen_kappa")}
+                        >
+                          Val Kappa
+                          {sortArrow(lbSortCol, "val_cohen_kappa", lbSortAsc)}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "val_direction_accuracy"
+                              ? "sorted-active"
+                              : ""
+                          }`}
+                          onClick={() =>
+                            toggleLbSort("val_direction_accuracy")
+                          }
+                        >
+                          Val Dir Acc
+                          {sortArrow(
+                            lbSortCol,
+                            "val_direction_accuracy",
+                            lbSortAsc
+                          )}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "val_mae" ? "sorted-active" : ""
+                          }`}
+                          onClick={() => toggleLbSort("val_mae")}
+                        >
+                          Val MAE{sortArrow(lbSortCol, "val_mae", lbSortAsc)}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "test_category_accuracy"
+                              ? "sorted-active"
+                              : ""
+                          }`}
+                          onClick={() =>
+                            toggleLbSort("test_category_accuracy")
+                          }
+                        >
+                          Test Cat Acc
+                          {sortArrow(
+                            lbSortCol,
+                            "test_category_accuracy",
+                            lbSortAsc
+                          )}
+                        </th>
+                        <th
+                          className={`sortable-th ${
+                            lbSortCol === "test_direction_accuracy"
+                              ? "sorted-active"
+                              : ""
+                          }`}
+                          onClick={() =>
+                            toggleLbSort("test_direction_accuracy")
+                          }
+                        >
+                          Test Dir Acc
+                          {sortArrow(
+                            lbSortCol,
+                            "test_direction_accuracy",
+                            lbSortAsc
+                          )}
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
-                      {methodsList.length === 0 ? (
+                      {filteredSortedLeaderboard.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={11}
+                            colSpan={13}
                             className="muted"
                             style={{ textAlign: "center", padding: "2rem" }}
                           >
-                            Click &quot;Predict Selected&quot; or &quot;Compare
-                            All 29&quot; on the left to view predictions.
+                            Run &quot;Compare All 29&quot; or complete a
+                            training run to view the accuracy leaderboard.
                           </td>
                         </tr>
                       ) : (
-                        methodsList.map((m, idx) => {
-                          const isReg = m.model_type === "regression";
-                          const retClass =
-                            m.predicted_return >= 0 ? "dir-up" : "dir-down";
-                          const dirClass =
-                            m.predicted_direction === "UP"
-                              ? "dir-up"
-                              : "dir-down";
-                          const catClass = getCategoryClass(
-                            m.predicted_category,
-                            numCategories
-                          );
-
-                          let probaNode: React.ReactNode = (
-                            <span className="muted">Derived</span>
-                          );
-                          if (m.category_probabilities) {
-                            probaNode = Object.entries(m.category_probabilities)
-                              .map(
-                                ([k, v]) =>
-                                  `C${k.replace("category_", "")}:${(
-                                    Number(v) * 100
-                                  ).toFixed(0)}%`
-                              )
-                              .join(" ");
-                          }
-
+                        filteredSortedLeaderboard.map((r, i) => {
+                          const isReg = r.model_type === "regression";
                           return (
-                            <tr key={m.model_key}>
+                            <tr key={`${r.hKey}-${r.model_key}-${i}`}>
                               <td>
-                                <strong>#{m.rank || idx + 1}</strong>
+                                <strong>#{r.rank || i + 1}</strong>
                               </td>
                               <td>
-                                <strong>{m.model_name}</strong>
+                                <strong>{r.model_name}</strong>
                               </td>
                               <td>
                                 <span
@@ -1416,24 +3127,24 @@ export default function HomePage() {
                                   {isReg ? "REG" : "CLF"}
                                 </span>
                               </td>
-                              <td className={retClass}>
-                                {m.predicted_return_pct}
+                              <td>
+                                <strong>{r.hKey}</strong>
                               </td>
-                              <td className={dirClass}>
-                                {m.predicted_direction}
+                              <td>{fmtNum(r.selection_score)}</td>
+                              <td>
+                                <strong>
+                                  {fmtPct(r.val_category_accuracy)}
+                                </strong>
                               </td>
                               <td>
-                                <span className={`cat-badge ${catClass}`}>
-                                  {m.category_label}
-                                </span>
+                                {fmtPct(r.val_within_1_category_accuracy)}
                               </td>
-                              <td style={{ fontSize: "0.71rem" }}>
-                                {probaNode}
-                              </td>
-                              <td>{fmtPct(m.val_category_accuracy)}</td>
-                              <td>{fmtPct(m.val_direction_accuracy)}</td>
-                              <td>{fmtNum(m.val_mae)}</td>
-                              <td>{fmtNum(m.val_macro_f1)}</td>
+                              <td>{fmtNum(r.val_macro_f1)}</td>
+                              <td>{fmtNum(r.val_cohen_kappa)}</td>
+                              <td>{fmtPct(r.val_direction_accuracy)}</td>
+                              <td>{fmtNum(r.val_mae)}</td>
+                              <td>{fmtPct(r.test_category_accuracy)}</td>
+                              <td>{fmtPct(r.test_direction_accuracy)}</td>
                             </tr>
                           );
                         })
@@ -1442,83 +3153,6 @@ export default function HomePage() {
                   </table>
                 </div>
               </>
-            ) : (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Rank</th>
-                      <th>Method</th>
-                      <th>Type</th>
-                      <th>Horizon</th>
-                      <th>Score</th>
-                      <th>Val Cat Acc</th>
-                      <th>Val ±1 Acc</th>
-                      <th>Val Macro F1</th>
-                      <th>Val Kappa</th>
-                      <th>Val Dir Acc</th>
-                      <th>Val MAE</th>
-                      <th>Test Cat Acc</th>
-                      <th>Test Dir Acc</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {leaderboardRows.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={13}
-                          className="muted"
-                          style={{ textAlign: "center", padding: "2rem" }}
-                        >
-                          Run &quot;Compare All 29&quot; or complete a training
-                          run to view the accuracy leaderboard.
-                        </td>
-                      </tr>
-                    ) : (
-                      leaderboardRows.map((r, i) => {
-                        const isReg = r.model_type === "regression";
-                        return (
-                          <tr key={`${r.hKey}-${r.model_key}-${i}`}>
-                            <td>
-                              <strong>#{r.rank || i + 1}</strong>
-                            </td>
-                            <td>
-                              <strong>{r.model_name}</strong>
-                            </td>
-                            <td>
-                              <span
-                                className={`type-pill ${
-                                  isReg ? "type-reg" : "type-clf"
-                                }`}
-                              >
-                                {isReg ? "REG" : "CLF"}
-                              </span>
-                            </td>
-                            <td>
-                              <strong>{r.hKey}</strong>
-                            </td>
-                            <td>{fmtNum(r.selection_score)}</td>
-                            <td>
-                              <strong>
-                                {fmtPct(r.val_category_accuracy)}
-                              </strong>
-                            </td>
-                            <td>
-                              {fmtPct(r.val_within_1_category_accuracy)}
-                            </td>
-                            <td>{fmtNum(r.val_macro_f1)}</td>
-                            <td>{fmtNum(r.val_cohen_kappa)}</td>
-                            <td>{fmtPct(r.val_direction_accuracy)}</td>
-                            <td>{fmtNum(r.val_mae)}</td>
-                            <td>{fmtPct(r.test_category_accuracy)}</td>
-                            <td>{fmtPct(r.test_direction_accuracy)}</td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
             )}
           </div>
         </div>
@@ -1553,12 +3187,14 @@ export default function HomePage() {
                 <button
                   className="btn btn-secondary"
                   onClick={() => setCustomCategoriesMap(undefined)}
+                  title="Preview how the comma-separated thresholds divide return percentages into category bins 1..K locally before saving"
                 >
                   Preview Bins
                 </button>
                 <button
                   className="btn btn-primary"
                   onClick={saveThresholdsViaMqtt}
+                  title="Publish the updated return category thresholds to ModelService via MQTT (POST /models/config) and persist to config.yaml"
                 >
                   Save via MQTT
                 </button>
@@ -1581,7 +3217,11 @@ export default function HomePage() {
               <div className="panel-title">
                 Train &amp; Test Dataframe Selection
               </div>
-              <button className="btn btn-purple" onClick={triggerTraining}>
+              <button
+                className="btn btn-purple"
+                onClick={triggerTraining}
+                title="Dispatch a walk-forward training and evaluation job across all regression and classification models on the selected dataframe via MQTT (POST /models/train)"
+              >
                 Train All Models on Selected Dataframe
               </button>
             </div>
@@ -1735,281 +3375,646 @@ export default function HomePage() {
           <div className="panel">
             <div className="panel-header">
               <div className="panel-title">
-                Stocks, Prices &amp; Indicators Endpoints
+                Stocks, Prices &amp; Indicators API Console
               </div>
+              <span className="muted">Hover any button for details</span>
             </div>
             <div className="panel-scroll">
-              <div className="form-group">
-                <label>A. Fetch Stocks &amp; Pull Prices (Yfinance MQTT)</label>
-                <div className="btn-group">
-                  <button
-                    className="btn btn-primary btn-sm"
-                    onClick={() =>
-                      callStockPipelineEndpoint(
-                        "POST",
-                        "/stocks/fetch",
-                        "Fetch all missing stocks from Yfinance API"
-                      )
-                    }
-                  >
-                    POST /stocks/fetch
-                  </button>
-                  <button
-                    className="btn btn-primary btn-sm"
-                    onClick={() =>
-                      callStockPipelineEndpoint(
-                        "POST",
-                        "/stocks/prices",
-                        "Pull historical prices for all stocks"
-                      )
-                    }
-                  >
-                    POST /stocks/prices
-                  </button>
+              {/* SECTION A: YFINANCE MQTT DATA COLLECTION */}
+              <div className="endpoint-section">
+                <div className="endpoint-section-header">
+                  <span className="endpoint-section-title">
+                    1. Yfinance Data Pull (MQTT Async Jobs)
+                  </span>
                 </div>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ width: "100%", marginTop: "0.4rem" }}
-                  onClick={() =>
-                    callStockPipelineEndpoint(
-                      "POST",
-                      "/stocks/prices/with-records",
-                      "Incremental price pull for stocks with records"
-                    )
-                  }
-                >
-                  POST /stocks/prices/with-records
-                </button>
+                <div className="endpoint-card-list">
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-post">POST</span>
+                        <span className="endpoint-path">/stocks/fetch</span>
+                      </div>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        onClick={() =>
+                          callStockPipelineEndpoint(
+                            "POST",
+                            "/stocks/fetch",
+                            "Fetch all missing stock metadata from Yfinance API"
+                          )
+                        }
+                        title="POST /stocks/fetch — Publishes an MQTT request to YfinanceService to fetch company profiles (ticker, name, sector, market) for all listings not yet in PostgreSQL"
+                      >
+                        Fetch Missing Stocks
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Fetch company profiles and metadata for all missing tickers from Yfinance into the <code>stocks</code> table.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-post">POST</span>
+                        <span className="endpoint-path">/stocks/prices</span>
+                      </div>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        onClick={() =>
+                          callStockPipelineEndpoint(
+                            "POST",
+                            "/stocks/prices",
+                            "Pull historical OHLCV prices for all stocks"
+                          )
+                        }
+                        title="POST /stocks/prices — Publishes an MQTT job to YfinanceService to download full historical daily OHLCV prices for all stocks in the database"
+                      >
+                        Pull All Prices
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Download full daily OHLCV price history for all registered stocks into <code>stock_prices</code>.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-post">POST</span>
+                        <span className="endpoint-path">
+                          /stocks/prices/with-records
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          callStockPipelineEndpoint(
+                            "POST",
+                            "/stocks/prices/with-records",
+                            "Incremental price update for stocks that already have price records"
+                          )
+                        }
+                        title="POST /stocks/prices/with-records — Incrementally pulls only the newest missing daily OHLCV bars for stocks that already have historical price rows in PostgreSQL"
+                      >
+                        Update Existing Prices
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Incremental sync: fetch only recent missing sessions for stocks that already have price history.
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              <div className="form-group">
-                <label>B. Single Ticker Fetch / DB Record Lookup</label>
-                <div className="row-2">
+              {/* SECTION B: SINGLE TICKER FETCH & LOOKUP */}
+              <div className="endpoint-section">
+                <div className="endpoint-section-header">
+                  <span className="endpoint-section-title">
+                    2. Single Ticker Fetch &amp; Lookup
+                  </span>
+                </div>
+                <div className="form-group" style={{ marginBottom: "0.55rem" }}>
                   <input
                     type="text"
                     list="tickerList"
-                    placeholder="Ticker (e.g. CDR.WA)"
+                    placeholder="Enter Target Ticker (e.g. MAIR or CDR.WA)"
                     value={singleFetchTicker}
                     onChange={(e) => setSingleFetchTicker(e.target.value)}
+                    title="Specify the ticker symbol used by the single-ticker endpoints below"
                   />
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      const t =
-                        singleFetchTicker.trim() ||
-                        tickerInput.trim() ||
-                        "CDR.WA";
-                      callStockPipelineEndpoint(
-                        "GET",
-                        `/stocks/${encodeURIComponent(t)}`,
-                        `Trigger MQTT fetch for ${t}`
-                      );
-                    }}
-                  >
-                    GET /stocks/&#123;ticker&#125;
-                  </button>
                 </div>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ width: "100%", marginTop: "0.4rem" }}
-                  onClick={() => {
-                    const t =
-                      singleFetchTicker.trim() ||
-                      tickerInput.trim() ||
-                      "CDR.WA";
-                    callStockPipelineEndpoint(
-                      "GET",
-                      `/stocks/ticker/${encodeURIComponent(t)}`,
-                      `Inspect DB stock record for ${t}`
-                    );
-                  }}
-                >
-                  GET /stocks/ticker/&#123;ticker&#125; (View DB Record)
-                </button>
-              </div>
+                <div className="endpoint-card-list">
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-get">GET</span>
+                        <span className="endpoint-path">
+                          /stocks/&#123;ticker&#125;
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          const t =
+                            singleFetchTicker.trim() ||
+                            tickerInput.trim() ||
+                            tickersList[0] ||
+                            "CDR.WA";
+                          callStockPipelineEndpoint(
+                            "GET",
+                            `/stocks/${encodeURIComponent(t)}`,
+                            `Trigger MQTT metadata & price fetch for ${t}`
+                          );
+                        }}
+                        title="GET /stocks/{ticker} — Triggers an immediate Yfinance MQTT fetch for this specific ticker symbol"
+                      >
+                        Fetch Ticker via MQTT
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Request YfinanceService to fetch or refresh metadata for{" "}
+                      <code>
+                        {singleFetchTicker.trim() ||
+                          tickerInput.trim() ||
+                          tickersList[0] ||
+                          "{ticker}"}
+                      </code>
+                      .
+                    </div>
+                  </div>
 
-              <div className="form-group">
-                <label>C. Technical Indicators &amp; Continuity</label>
-                <div className="btn-group">
-                  <button
-                    className="btn btn-purple btn-sm"
-                    onClick={() =>
-                      triggerIndicatorCalculation(
-                        "/stocks/indicators/calculate"
-                      )
-                    }
-                  >
-                    POST /indicators/calculate
-                  </button>
-                  <button
-                    className="btn btn-purple btn-sm"
-                    onClick={() =>
-                      triggerIndicatorCalculation("/stocks/prices/indicators")
-                    }
-                  >
-                    POST /prices/indicators
-                  </button>
-                </div>
-                <div className="row-2" style={{ marginTop: "0.4rem" }}>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      callStockPipelineEndpoint(
-                        "GET",
-                        "/stocks/prices/indicators/continuity",
-                        "Check date continuity for all tickers"
-                      )
-                    }
-                  >
-                    GET /continuity (All)
-                  </button>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      const t =
-                        continuityTicker.trim() ||
-                        singleFetchTicker.trim() ||
-                        tickerInput.trim() ||
-                        "CDR.WA";
-                      callStockPipelineEndpoint(
-                        "GET",
-                        `/stocks/prices/indicators/continuity/${encodeURIComponent(
-                          t
-                        )}`,
-                        `Check continuity for ${t}`
-                      );
-                    }}
-                  >
-                    GET /continuity/&#123;ticker&#125;
-                  </button>
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-get">GET</span>
+                        <span className="endpoint-path">
+                          /stocks/ticker/&#123;ticker&#125;
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          const t =
+                            singleFetchTicker.trim() ||
+                            tickerInput.trim() ||
+                            tickersList[0] ||
+                            "CDR.WA";
+                          callStockPipelineEndpoint(
+                            "GET",
+                            `/stocks/ticker/${encodeURIComponent(t)}`,
+                            `Inspect PostgreSQL stock record for ${t}`
+                          );
+                        }}
+                        title="GET /stocks/ticker/{ticker} — Queries PostgreSQL directly and returns the stored stock metadata row (stock_id, ticker, name, sector, market)"
+                      >
+                        Inspect DB Record
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Read the stored PostgreSQL record from <code>stocks</code> for{" "}
+                      <code>
+                        {singleFetchTicker.trim() ||
+                          tickerInput.trim() ||
+                          tickersList[0] ||
+                          "{ticker}"}
+                      </code>
+                      .
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div className="form-group">
-                <label>D. Inspect Database Tables</label>
-                <div className="btn-group">
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      callStockPipelineEndpoint(
-                        "GET",
-                        "/stocks",
-                        "Fetch all stocks from DB"
-                      )
-                    }
-                  >
-                    GET /stocks
-                  </button>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      callStockPipelineEndpoint(
-                        "GET",
-                        "/stocks/tickers",
-                        "Fetch all tickers from DB"
-                      )
-                    }
-                  >
-                    GET /stocks/tickers
-                  </button>
+              {/* SECTION C: TECHNICAL INDICATORS & CONTINUITY */}
+              <div className="endpoint-section">
+                <div className="endpoint-section-header">
+                  <span className="endpoint-section-title">
+                    3. Technical Indicators &amp; Date Continuity
+                  </span>
                 </div>
-                <div className="btn-group" style={{ marginTop: "0.4rem" }}>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      callStockPipelineEndpoint(
-                        "GET",
-                        "/stocks/names",
-                        "Fetch ticker -> company name map"
-                      )
-                    }
-                  >
-                    GET /stocks/names
-                  </button>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      const sid = priceLookupStockId.trim() || "1";
-                      callStockPipelineEndpoint(
-                        "GET",
-                        `/stocks/prices/${encodeURIComponent(sid)}`,
-                        `Fetch historical prices for stock_id=${sid}`
-                      );
-                    }}
-                  >
-                    GET /prices/&#123;stockId&#125;
-                  </button>
-                </div>
-                <div className="row-2" style={{ marginTop: "0.4rem" }}>
-                  <input
-                    type="number"
-                    placeholder="Stock ID for /prices/{id}"
-                    value={priceLookupStockId}
-                    onChange={(e) => setPriceLookupStockId(e.target.value)}
-                  />
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      callStockPipelineEndpoint(
-                        "GET",
-                        "/stocks/prices",
-                        "Fetch all stock prices from DB"
-                      )
-                    }
-                  >
-                    GET /stocks/prices (All)
-                  </button>
+                <div className="endpoint-card-list">
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-post">POST</span>
+                        <span className="endpoint-path">
+                          /stocks/indicators/calculate
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-purple btn-sm"
+                        onClick={() =>
+                          triggerIndicatorCalculation(
+                            "/stocks/indicators/calculate"
+                          )
+                        }
+                        title="POST /stocks/indicators/calculate — Publishes an MQTT job to IndicatorService to compute RSI, MACD, Bollinger Bands, SMA, EMA, ATR, and OBV for all stocks with price history"
+                      >
+                        Calculate Indicators
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Compute technical indicators (RSI, MACD, Bollinger, EMA/SMA, ATR, OBV) via IndicatorService.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-post">POST</span>
+                        <span className="endpoint-path">
+                          /stocks/prices/indicators
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-purple btn-sm"
+                        onClick={() =>
+                          triggerIndicatorCalculation(
+                            "/stocks/prices/indicators"
+                          )
+                        }
+                        title="POST /stocks/prices/indicators — Triggers full price-to-indicator pipeline synchronization across all stocks in PostgreSQL"
+                      >
+                        Sync Price Indicators
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Trigger batch technical indicator recalculation across all price series in <code>stock_prices</code>.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-get">GET</span>
+                        <span className="endpoint-path">
+                          /stocks/prices/indicators/continuity
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          callStockPipelineEndpoint(
+                            "GET",
+                            "/stocks/prices/indicators/continuity",
+                            "Verify trading session date continuity across all tickers"
+                          )
+                        }
+                        title="GET /stocks/prices/indicators/continuity — Audits all stocks in PostgreSQL to verify whether their price and indicator dates are continuous without missing gaps"
+                      >
+                        Check All Continuity
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Audit all tickers for missing trading session dates between <code>stock_prices</code> and <code>technical_indicators</code>.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-get">GET</span>
+                        <span className="endpoint-path">
+                          /continuity/&#123;ticker&#125;
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          const t =
+                            continuityTicker.trim() ||
+                            singleFetchTicker.trim() ||
+                            tickerInput.trim() ||
+                            tickersList[0] ||
+                            "CDR.WA";
+                          callStockPipelineEndpoint(
+                            "GET",
+                            `/stocks/prices/indicators/continuity/${encodeURIComponent(
+                              t
+                            )}`,
+                            `Check trading date continuity for ${t}`
+                          );
+                        }}
+                        title="GET /stocks/prices/indicators/continuity/{ticker} — Checks date continuity for the target ticker specified in Section 2"
+                      >
+                        Check Ticker Continuity
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Check session date continuity specifically for{" "}
+                      <code>
+                        {continuityTicker.trim() ||
+                          singleFetchTicker.trim() ||
+                          tickerInput.trim() ||
+                          tickersList[0] ||
+                          "{ticker}"}
+                      </code>
+                      .
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label>E. Table Maintenance</label>
-                <div className="btn-group">
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    style={{
-                      borderColor: "rgba(239, 68, 68, 0.4)",
-                      color: "#fca5a5",
-                    }}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          "Clear all price records (DELETE /stocks/prices/clear)?"
-                        )
-                      ) {
-                        callStockPipelineEndpoint(
-                          "DELETE",
-                          "/stocks/prices/clear",
-                          "Clear stock_prices table"
-                        );
-                      }
-                    }}
-                  >
-                    DELETE /prices/clear
-                  </button>
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    style={{
-                      borderColor: "rgba(239, 68, 68, 0.4)",
-                      color: "#fca5a5",
-                    }}
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          "Delete all stocks (DELETE /stocks)?"
-                        )
-                      ) {
-                        callStockPipelineEndpoint(
-                          "DELETE",
-                          "/stocks",
-                          "Clear stocks table"
-                        );
-                      }
-                    }}
-                  >
-                    DELETE /stocks
-                  </button>
+              {/* SECTION D: DATABASE TABLE INSPECTOR */}
+              <div className="endpoint-section">
+                <div className="endpoint-section-header">
+                  <span className="endpoint-section-title">
+                    4. Inspect PostgreSQL Tables
+                  </span>
                 </div>
+                <div className="endpoint-card-list">
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-get">GET</span>
+                        <span className="endpoint-path">/stocks</span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          callStockPipelineEndpoint(
+                            "GET",
+                            "/stocks",
+                            "Fetch all stock rows from PostgreSQL"
+                          )
+                        }
+                        title="GET /stocks — Returns the list of all stock records stored in the PostgreSQL stocks table"
+                      >
+                        List All Stocks
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Retrieve all company rows from the <code>stocks</code> table.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-get">GET</span>
+                        <span className="endpoint-path">/stocks/tickers</span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          callStockPipelineEndpoint(
+                            "GET",
+                            "/stocks/tickers",
+                            "Fetch all ticker symbols from PostgreSQL"
+                          )
+                        }
+                        title="GET /stocks/tickers — Returns a compact JSON array of all ticker symbols registered in PostgreSQL"
+                      >
+                        List All Tickers
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Retrieve a flat list of all ticker symbols in the database.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-get">GET</span>
+                        <span className="endpoint-path">/stocks/names</span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          callStockPipelineEndpoint(
+                            "GET",
+                            "/stocks/names",
+                            "Fetch ticker -> company name dictionary"
+                          )
+                        }
+                        title="GET /stocks/names — Returns a JSON mapping of every ticker symbol to its full company name"
+                      >
+                        Ticker → Name Map
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Retrieve the dictionary mapping each ticker to its company name.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-get">GET</span>
+                        <span className="endpoint-path">
+                          /stocks/prices/&#123;stockId&#125;
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "0.35rem",
+                        }}
+                      >
+                        <input
+                          type="number"
+                          placeholder="Stock ID"
+                          value={priceLookupStockId}
+                          onChange={(e) =>
+                            setPriceLookupStockId(e.target.value)
+                          }
+                          style={{
+                            width: "82px",
+                            padding: "0.22rem 0.45rem",
+                            fontSize: "0.74rem",
+                          }}
+                          title="Enter the numeric stock_id to inspect its OHLCV price history"
+                        />
+                        <button
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            const sid = priceLookupStockId.trim() || "1";
+                            callStockPipelineEndpoint(
+                              "GET",
+                              `/stocks/prices/${encodeURIComponent(sid)}`,
+                              `Fetch historical OHLCV prices for stock_id=${sid}`
+                            );
+                          }}
+                          title="GET /stocks/prices/{stockId} — Returns all historical daily OHLCV price rows for the specified numeric stock_id"
+                        >
+                          View Prices by ID
+                        </button>
+                      </div>
+                    </div>
+                    <div className="endpoint-desc">
+                      Fetch historical daily OHLCV rows for <code>stock_id={priceLookupStockId || "1"}</code>.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-get">GET</span>
+                        <span className="endpoint-path">/stocks/prices</span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        onClick={() =>
+                          callStockPipelineEndpoint(
+                            "GET",
+                            "/stocks/prices",
+                            "Fetch all stock price records from PostgreSQL"
+                          )
+                        }
+                        title="GET /stocks/prices — Returns all historical price records across the entire stock_prices table (can be large)"
+                      >
+                        Dump All Prices
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Fetch the complete <code>stock_prices</code> table payload from PostgreSQL.
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* SECTION E: DANGER ZONE / DESTRUCTIVE TABLE MAINTENANCE */}
+              <div
+                className="endpoint-section"
+                style={{
+                  borderColor: "rgba(239, 68, 68, 0.4)",
+                  marginBottom: 0,
+                }}
+              >
+                <div className="endpoint-section-header">
+                  <span
+                    className="endpoint-section-title"
+                    style={{ color: "#fca5a5" }}
+                  >
+                    5. Danger Zone — Table Maintenance (Requires &quot;im sure&quot;)
+                  </span>
+                </div>
+                <div className="endpoint-card-list">
+                  <div className="endpoint-card danger-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-delete">DELETE</span>
+                        <span className="endpoint-path">
+                          /stocks/prices/clear
+                        </span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        style={{
+                          borderColor: "rgba(239, 68, 68, 0.5)",
+                          color: "#fca5a5",
+                        }}
+                        onClick={() => {
+                          setPendingDeleteAction({
+                            path: "/stocks/prices/clear",
+                            description: "Clear all rows from stock_prices table",
+                            label: "DELETE /stocks/prices/clear (All Price History)",
+                          });
+                          setDeleteConfirmText("");
+                        }}
+                        title="DELETE /stocks/prices/clear — Permanently deletes all historical OHLCV price rows from PostgreSQL. Requires typing 'im sure' to confirm."
+                      >
+                        Clear Price History...
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Permanently remove all OHLCV price records from the <code>stock_prices</code> table.
+                    </div>
+                  </div>
+
+                  <div className="endpoint-card danger-card">
+                    <div className="endpoint-card-top">
+                      <div className="endpoint-route-row">
+                        <span className="http-badge http-delete">DELETE</span>
+                        <span className="endpoint-path">/stocks</span>
+                      </div>
+                      <button
+                        className="btn btn-secondary btn-sm"
+                        style={{
+                          borderColor: "rgba(239, 68, 68, 0.5)",
+                          color: "#fca5a5",
+                        }}
+                        onClick={() => {
+                          setPendingDeleteAction({
+                            path: "/stocks",
+                            description: "Delete all stocks and cascade-clear records",
+                            label: "DELETE /stocks (All Stocks & Cascaded Data)",
+                          });
+                          setDeleteConfirmText("");
+                        }}
+                        title="DELETE /stocks — Permanently deletes all stock records from the PostgreSQL stocks table. Requires typing 'im sure' to confirm."
+                      >
+                        Delete All Stocks...
+                      </button>
+                    </div>
+                    <div className="endpoint-desc">
+                      Permanently remove all company records from the <code>stocks</code> table.
+                    </div>
+                  </div>
+                </div>
+
+                {pendingDeleteAction && (
+                  <div className="delete-confirm-box">
+                    <div className="delete-confirm-title">
+                      ⚠ Confirm Destructive Action: {pendingDeleteAction.label}
+                    </div>
+                    <div className="endpoint-desc" style={{ color: "#fecaca" }}>
+                      To prevent accidental data loss, please type{" "}
+                      <code>im sure</code> below to unlock the delete button:
+                    </div>
+                    <input
+                      type="text"
+                      placeholder='Type "im sure" to confirm...'
+                      value={deleteConfirmText}
+                      onChange={(e) => setDeleteConfirmText(e.target.value)}
+                      autoFocus
+                      title="Type 'im sure' (or 'i'm sure') to enable the Confirm Delete button"
+                    />
+                    <div className="btn-group">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setPendingDeleteAction(null);
+                          setDeleteConfirmText("");
+                        }}
+                        title="Cancel and abort this delete operation"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={
+                          deleteConfirmText.trim().toLowerCase() !==
+                            "im sure" &&
+                          deleteConfirmText.trim().toLowerCase() !== "i'm sure"
+                        }
+                        style={{
+                          background:
+                            deleteConfirmText.trim().toLowerCase() ===
+                              "im sure" ||
+                            deleteConfirmText.trim().toLowerCase() ===
+                              "i'm sure"
+                              ? "var(--red)"
+                              : "rgba(239, 68, 68, 0.2)",
+                          color: "#ffffff",
+                          cursor:
+                            deleteConfirmText.trim().toLowerCase() ===
+                              "im sure" ||
+                            deleteConfirmText.trim().toLowerCase() ===
+                              "i'm sure"
+                              ? "pointer"
+                              : "not-allowed",
+                        }}
+                        onClick={() => {
+                          const normalized = deleteConfirmText
+                            .trim()
+                            .toLowerCase();
+                          if (
+                            normalized !== "im sure" &&
+                            normalized !== "i'm sure"
+                          ) {
+                            return;
+                          }
+                          const act = pendingDeleteAction;
+                          setPendingDeleteAction(null);
+                          setDeleteConfirmText("");
+                          callStockPipelineEndpoint(
+                            "DELETE",
+                            act.path,
+                            act.description
+                          );
+                        }}
+                        title="Execute the confirmed DELETE request against PostgreSQL"
+                      >
+                        Confirm Permanent Delete
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -2018,19 +4023,38 @@ export default function HomePage() {
           <div className="panel">
             <div className="panel-header">
               <div className="panel-title">{dataInspectorTitle}</div>
-              <span className="muted">
-                {Array.isArray(dataInspectorPayload)
-                  ? `${dataInspectorPayload.length} record(s)`
-                  : dataInspectorPayload &&
-                    typeof dataInspectorPayload === "object"
-                  ? `${Object.keys(dataInspectorPayload).length} key(s)`
-                  : ""}
-              </span>
+              <div
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <span className="muted">
+                  {Array.isArray(dataInspectorPayload)
+                    ? `${dataInspectorPayload.length} record(s)`
+                    : dataInspectorPayload &&
+                      typeof dataInspectorPayload === "object"
+                    ? `${Object.keys(dataInspectorPayload).length} key(s)`
+                    : ""}
+                </span>
+                {dataInspectorPayload !== null && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setDataInspectorPayload(null);
+                      setDataInspectorTitle(
+                        "Database Stocks, Prices & Indicators Inspector"
+                      );
+                    }}
+                    title="Clear the JSON inspector output panel"
+                  >
+                    Clear Output
+                  </button>
+                )}
+              </div>
             </div>
             <pre className="json-viewer-full">
               {dataInspectorPayload !== null
                 ? JSON.stringify(dataInspectorPayload, null, 2)
-                : "Click any endpoint button on the left to inspect database records or trigger data pulls."}
+                : "Click any endpoint card button on the left to inspect database records, verify continuity, or trigger Yfinance/Indicator jobs."}
             </pre>
           </div>
         </div>
@@ -2047,6 +4071,7 @@ export default function HomePage() {
                     logsSubTab === "logs" ? "active" : ""
                   }`}
                   onClick={() => setLogsSubTab("logs")}
+                  title="View live timestamped execution logs and MQTT progress events"
                 >
                   &gt;_ Live Execution &amp; MQTT Telemetry Logs ({logs.length})
                 </button>
@@ -2055,13 +4080,17 @@ export default function HomePage() {
                     logsSubTab === "json" ? "active" : ""
                   }`}
                   onClick={() => setLogsSubTab("json")}
+                  title="Inspect the full raw JSON payload received on MQTT topic model/result"
                 >
                   Raw MQTT Response JSON (model/result)
                 </button>
               </div>
 
               <div style={{ display: "flex", gap: "0.45rem", alignItems: "center" }}>
-                <label className="chip-label">
+                <label
+                  className="chip-label"
+                  title="Automatically scroll to the newest log line as events arrive"
+                >
                   <input
                     type="checkbox"
                     checked={autoScrollLogs}
@@ -2072,6 +4101,7 @@ export default function HomePage() {
                 <button
                   className="btn btn-secondary btn-sm"
                   onClick={() => pollServerProgressAndLogs(true)}
+                  title="Fetch recent activity logs and progress status from DBAccessService (GET /models/progress)"
                 >
                   Sync Server Logs
                 </button>
@@ -2081,6 +4111,7 @@ export default function HomePage() {
                     setLogs([]);
                     addLog("INFO", "NextJS-UI", "Log console cleared.");
                   }}
+                  title="Clear all log entries currently shown in the browser console"
                 >
                   Clear
                 </button>
