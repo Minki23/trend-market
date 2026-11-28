@@ -1,0 +1,85 @@
+database:
+  host: ${DB_HOST}
+  port: ${DB_PORT}
+  name: ${DB_NAME}
+  user: ${DB_USER}
+  password: ${DB_PASSWORD}
+  pool_size: 5
+  max_overflow: 10
+  stock_batch_size: 200
+
+mqtt:
+  host: ${MQTT_HOST}
+  port: ${MQTT_PORT}
+  subscribe_topics:
+    run: "simulation/run"
+    compare: "simulation/compare"
+    config: "simulation/config"
+  publish_topic: "simulation/result"
+  progress_topic: "simulation/progress"
+
+simulation:
+  initial_capital: 10000.0
+  default_horizon: 2
+  allowed_horizons: [1, 2, 3, 5, 7, 10]
+  default_mode: "portfolio"
+  default_top_k: 5
+  default_simulation_days: 90
+  min_predicted_return_pct: 0.0
+  min_predicted_category: 3
+  default_preset: "gpw_standard"
+
+tax_presets:
+  gpw_standard:
+    key: "gpw_standard"
+    label: "Poland GPW Standard (19% Belka Tax + 0.19% Broker Fee, min 3.00)"
+    tax_rate_pct: 19.0
+    tax_mode: "loss_offset"
+    commission_pct: 0.19
+    min_commission: 3.0
+    slippage_pct: 0.05
+    fx_fee_pct: 0.0
+    fixed_fee_per_trade: 0.0
+  zero_commission:
+    key: "zero_commission"
+    label: "Zero-Commission Broker (19% Belka Tax + 0% Fee + 0.10% Spread)"
+    tax_rate_pct: 19.0
+    tax_mode: "loss_offset"
+    commission_pct: 0.0
+    min_commission: 0.0
+    slippage_pct: 0.10
+    fx_fee_pct: 0.0
+    fixed_fee_per_trade: 0.0
+  ike_ikze_tax_free:
+    key: "ike_ikze_tax_free"
+    label: "IKE / IKZE Tax-Free Account (0% Tax + 0.19% Broker Fee, min 3.00)"
+    tax_rate_pct: 0.0
+    tax_mode: "loss_offset"
+    commission_pct: 0.19
+    min_commission: 3.0
+    slippage_pct: 0.05
+    fx_fee_pct: 0.0
+    fixed_fee_per_trade: 0.0
+  foreign_fx_broker:
+    key: "foreign_fx_broker"
+    label: "Foreign Market + FX Conversion (19% Tax + 0.15% Fee + 0.50% FX)"
+    tax_rate_pct: 19.0
+    tax_mode: "loss_offset"
+    commission_pct: 0.15
+    min_commission: 1.0
+    slippage_pct: 0.05
+    fx_fee_pct: 0.50
+    fixed_fee_per_trade: 0.0
+  zero_friction:
+    key: "zero_friction"
+    label: "Zero Friction Baseline (0% Tax + 0% Commission + 0% Slippage)"
+    tax_rate_pct: 0.0
+    tax_mode: "loss_offset"
+    commission_pct: 0.0
+    min_commission: 0.0
+    slippage_pct: 0.0
+    fx_fee_pct: 0.0
+    fixed_fee_per_trade: 0.0
+
+classification:
+  thresholds: [-0.05, -0.02, 0.02, 0.05]
