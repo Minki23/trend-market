@@ -22,7 +22,7 @@ public class ModelController {
     @PostMapping("/predict")
     public ResponseEntity<Map<String, Object>> predict(
             @RequestBody ModelRequestDTO request,
-            @RequestParam(defaultValue = "180") long timeoutSeconds
+            @RequestParam(defaultValue = "0") long timeoutSeconds
     ) {
         return ResponseEntity.ok(modelPredictionService.predict(request, timeoutSeconds));
     }
@@ -33,7 +33,7 @@ public class ModelController {
             @RequestParam(required = false) String model,
             @RequestParam(required = false) List<Integer> horizons,
             @RequestParam(required = false) List<Double> thresholds,
-            @RequestParam(defaultValue = "30") long timeoutSeconds
+            @RequestParam(defaultValue = "0") long timeoutSeconds
     ) {
         ModelRequestDTO req = ModelRequestDTO.builder()
                 .stockId(stockId)
@@ -50,7 +50,7 @@ public class ModelController {
             @RequestParam(required = false) String model,
             @RequestParam(required = false) List<Integer> horizons,
             @RequestParam(required = false) List<Double> thresholds,
-            @RequestParam(defaultValue = "30") long timeoutSeconds
+            @RequestParam(defaultValue = "0") long timeoutSeconds
     ) {
         ModelRequestDTO req = ModelRequestDTO.builder()
                 .ticker(ticker)
@@ -64,7 +64,7 @@ public class ModelController {
     @PostMapping("/compare")
     public ResponseEntity<Map<String, Object>> compareAllMethods(
             @RequestBody ModelRequestDTO request,
-            @RequestParam(defaultValue = "180") long timeoutSeconds
+            @RequestParam(defaultValue = "0") long timeoutSeconds
     ) {
         return ResponseEntity.ok(modelPredictionService.compareAllMethods(request, timeoutSeconds));
     }
@@ -75,7 +75,7 @@ public class ModelController {
             @RequestParam(required = false) List<Integer> horizons,
             @RequestParam(required = false) List<Double> thresholds,
             @RequestParam(defaultValue = "true") boolean includeMetrics,
-            @RequestParam(defaultValue = "180") long timeoutSeconds
+            @RequestParam(defaultValue = "0") long timeoutSeconds
     ) {
         ModelRequestDTO req = ModelRequestDTO.builder()
                 .stockId(stockId)
@@ -92,7 +92,7 @@ public class ModelController {
             @RequestParam(required = false) List<Integer> horizons,
             @RequestParam(required = false) List<Double> thresholds,
             @RequestParam(defaultValue = "true") boolean includeMetrics,
-            @RequestParam(defaultValue = "180") long timeoutSeconds
+            @RequestParam(defaultValue = "0") long timeoutSeconds
     ) {
         ModelRequestDTO req = ModelRequestDTO.builder()
                 .ticker(ticker)

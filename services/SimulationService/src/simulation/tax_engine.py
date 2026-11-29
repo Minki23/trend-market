@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+import math
+from typing import Any, Dict, Optional, Tuple
 
 from src.config.settings import DEFAULT_TAX_PRESETS
 
@@ -113,15 +114,59 @@ class TaxAndFeeLedger:
             return float(max(raw_comm, eff_min))
         return float(raw_comm)
 
+    def estimate_expected_pre_tax_net_pnl(
+        self,
+        allocated_capital: float,
+        entry_price: float,
+        expected_return: float,
+        round_whole_shares: bool = False,
+    ) -> Tuple[float, float]:
+        """Estimate `(shares, expected_pre_tax_net_pnl)` at `expected_return` before executing a trade
+        so trades whose expected gain cannot cover broker commissions & slippage can be filtered out.
+        """
+        cap = max(0.0, float(allocated_capital))
+        p_in = max(1e-8, float(entry_price))
+        p_out = max(1e-8, p_in * (1.0 + float(expected_return)))
+        slip_rate = self.config.slippage_pct / 100.0
+        fx_rate = self.config.fx_fee_pct / 100.0
+        half_fixed = self.config.fixed_fee_per_trade / 2.0
+
+        est_entry_comm = self._compute_order_commission(cap)
+        est_entry_fx = cap * fx_rate
+        avail = max(0.0, cap - est_entry_comm - est_entry_fx - half_fixed)
+        eff_entry_price = p_in * (1.0 + slip_rate)
+        eff_exit_price = p_out * (1.0 - slip_rate)
+
+        if round_whole_shares:
+            shares = float(math.floor(avail / eff_entry_price)) if eff_entry_price > 0 else 0.0
+        else:
+            shares = avail / eff_entry_price if eff_entry_price > 0 else 0.0
+
+        if shares <= 0.0:
+            return 0.0, -self.config.min_commission
+
+        investable_notional = shares * eff_entry_price
+        entry_comm = self._compute_order_commission(investable_notional)
+        entry_fx = investable_notional * fx_rate
+        actual_spent = investable_notional + entry_comm + entry_fx + half_fixed
+
+        position_exit_notional = shares * eff_exit_price
+        exit_comm = self._compute_order_commission(position_exit_notional)
+        exit_fx = position_exit_notional * fx_rate
+        after_fees = max(0.0, position_exit_notional - exit_comm - exit_fx - half_fixed)
+        return shares, float(after_fees - actual_spent)
+
     def execute_round_trip(
         self,
         allocated_capital: float,
         entry_price: float,
         exit_price: float,
         direction: int = 1,
+        round_whole_shares: bool = False,
     ) -> TradeExecutionBreakdown:
         """Simulate buying (or shorting if direction == -1) with `allocated_capital` at `entry_price`
         and closing at `exit_price`, deducting commissions, slippage, FX fees, fixed fees, and capital gains tax.
+        When `round_whole_shares == True`, floors share count to an integer and only spends the required notional.
         """
         cap = max(0.0, float(allocated_capital))
         p_in = max(1e-8, float(entry_price))
@@ -148,7 +193,42 @@ class TaxAndFeeLedger:
             raw_return = (p_in / p_out) - 1.0
             eff_price_return = (eff_entry_price / eff_exit_price) - 1.0
 
-        shares = investable_notional / eff_entry_price if eff_entry_price > 0 else 0.0
+        if round_whole_shares:
+            shares = float(math.floor(investable_notional / eff_entry_price)) if eff_entry_price > 0 else 0.0
+            if shares >= 1.0:
+                investable_notional = shares * eff_entry_price
+                entry_comm = self._compute_order_commission(investable_notional)
+                entry_fx = investable_notional * fx_rate
+                cap = investable_notional + entry_comm + entry_fx + half_fixed
+            else:
+                return TradeExecutionBreakdown(
+                    allocated_capital=0.0,
+                    entry_raw_price=round(p_in, 4),
+                    exit_raw_price=round(p_out, 4),
+                    entry_effective_price=round(eff_entry_price, 4),
+                    exit_effective_price=round(eff_exit_price, 4),
+                    shares=0.0,
+                    gross_entry_value=0.0,
+                    gross_exit_value=0.0,
+                    gross_pnl=0.0,
+                    gross_return_pct=round(raw_return, 6),
+                    entry_commission=0.0,
+                    exit_commission=0.0,
+                    total_commission=0.0,
+                    entry_slippage_cost=0.0,
+                    exit_slippage_cost=0.0,
+                    total_slippage_cost=0.0,
+                    entry_fx_cost=0.0,
+                    exit_fx_cost=0.0,
+                    total_fx_cost=0.0,
+                    fixed_fee_cost=0.0,
+                    pre_tax_net_pnl=0.0,
+                    tax_paid=0.0,
+                    net_pnl=0.0,
+                    net_return_pct=0.0,
+                )
+        else:
+            shares = investable_notional / eff_entry_price if eff_entry_price > 0 else 0.0
         entry_slip_cost = investable_notional * slip_rate
 
         # Pure gross performance (as if full allocated_capital was invested at raw prices with 0 friction)

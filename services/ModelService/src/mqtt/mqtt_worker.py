@@ -12,6 +12,7 @@ import yaml
 from src.config.settings import DEFAULT_CONFIG_PATH, Settings, load_settings, logger
 from src.data.loader import DataLoader
 from src.features.classification import describe_all_categories, normalize_thresholds
+from src.prediction.allocator import build_diversified_investment_plan
 from src.prediction.predictor import MultiModelComparator, StockPredictor
 
 try:
@@ -219,10 +220,10 @@ class ModelMqttWorker:
                         s_rows = conn.execute(
                             sql_text(
                                 f"""
-                                SELECT s.stock_id, s.ticker, COALESCE(s.name, s.ticker) AS name, COUNT(*) AS rows_cnt
+                                SELECT s.stock_id, s.ticker, COALESCE(s.short_name, s.long_name, s.ticker) AS name, COUNT(*) AS rows_cnt
                                 FROM {price_tbl} p
                                 JOIN stocks s ON s.stock_id = p.stock_id
-                                GROUP BY s.stock_id, s.ticker, s.name
+                                GROUP BY s.stock_id, s.ticker, s.short_name, s.long_name
                                 HAVING COUNT(*) >= 35
                                 ORDER BY s.ticker ASC
                                 """
@@ -337,10 +338,47 @@ class ModelMqttWorker:
                 progress_callback=prog_cb,
             )
 
+        selected_model_for_alloc = (
+            model_keys[0] if (model_keys and len(model_keys) == 1 and model_keys[0] != "all") else None
+        )
+        investment_plan = build_diversified_investment_plan(
+            stocks_payload=comparison.get("stocks", []),
+            budget=float(req.get("budget") or 10000.0),
+            top_k=int(req.get("top_k") or 5),
+            max_allocation_pct=float(req.get("max_allocation_pct") or 25.0),
+            allocation_mode=str(req.get("allocation_mode") or "weighted"),
+            ranking_horizon=str(req.get("ranking_horizon") or "combined_1d_2d"),
+            selected_model=selected_model_for_alloc,
+            min_predicted_return_pct=float(
+                req["min_predicted_return_pct"] if req.get("min_predicted_return_pct") is not None else 0.5
+            ),
+            min_predicted_category=int(
+                req["min_predicted_category"] if req.get("min_predicted_category") is not None else 3
+            ),
+            round_whole_shares=bool(
+                req["round_whole_shares"] if req.get("round_whole_shares") is not None else True
+            ),
+            filter_unprofitable_after_fees=bool(
+                req["filter_unprofitable_after_fees"]
+                if req.get("filter_unprofitable_after_fees") is not None
+                else True
+            ),
+            preset=str(req.get("preset") or "gpw_standard"),
+            commission_pct=float(req["commission_pct"]) if req.get("commission_pct") is not None else None,
+            min_commission=float(req["min_commission"]) if req.get("min_commission") is not None else None,
+            slippage_pct=float(req["slippage_pct"]) if req.get("slippage_pct") is not None else None,
+            fx_fee_pct=float(req["fx_fee_pct"]) if req.get("fx_fee_pct") is not None else None,
+            fixed_fee_per_trade=float(req["fixed_fee_per_trade"])
+            if req.get("fixed_fee_per_trade") is not None
+            else None,
+            tax_rate_pct=float(req["tax_rate_pct"]) if req.get("tax_rate_pct") is not None else None,
+        )
+
         return {
             "action": action_name,
             "requested_models": model_keys,
             **comparison,
+            "investment_plan": investment_plan,
         }
 
     def _handle_predict(self, req: Dict[str, Any], req_id: str = "req") -> Dict[str, Any]:

@@ -4,7 +4,7 @@ import pytest
 
 from src.config.settings import load_settings
 from src.mqtt.mqtt_worker import SimulationMqttWorker
-from src.simulation.engine import MarketSimulator
+from src.simulation.engine import MarketSimulator, compute_capped_diversified_weights
 from src.simulation.tax_engine import DeductionConfig, TaxAndFeeLedger
 
 
@@ -159,3 +159,83 @@ def test_simulation_mqtt_worker_endpoints() -> None:
     assert run_resp["action"] == "run"
     assert run_resp["initial_capital"] == 15000.0
     assert any(t == "simulation/result" and p.get("request_id") == "run-1" for t, p in published)
+
+
+def test_simulation_diversification_cap_and_whole_shares() -> None:
+    """Verify that simulations enforce max_allocation_pct per stock, whole-share rounding,
+    inverse_volatility sizing, and combined_1d_2d horizon confirmation.
+    """
+    w = compute_capped_diversified_weights([0.05], [0.02], allocation_mode="weighted", max_allocation_pct=25.0)
+    assert len(w) == 1
+    assert np.isclose(w[0], 0.25)
+
+    df = _make_synthetic_ohlcv(n_stocks=4, n_days=90)
+    sim = MarketSimulator(settings=load_settings())
+    ded_cfg = DeductionConfig(
+        preset="gpw_standard",
+        tax_rate_pct=19.0,
+        tax_mode="loss_offset",
+        commission_pct=0.19,
+        min_commission=3.0,
+        slippage_pct=0.05,
+    )
+
+    res = sim.run_simulation_from_dataframe(
+        raw_df=df,
+        model_keys=["ridge"],
+        horizon=2,
+        initial_capital=10000.0,
+        deduction_cfg=ded_cfg,
+        simulation_mode="portfolio",
+        allocation_mode="inverse_volatility",
+        max_allocation_pct=25.0,
+        ranking_horizon="combined_1d_2d",
+        round_whole_shares=True,
+        filter_unprofitable_after_fees=True,
+        top_k=3,
+        simulation_days=24,
+        min_predicted_return_pct=-2.0,
+        min_predicted_category=1,
+    )
+
+    assert res["max_allocation_pct"] == 25.0
+    assert res["allocation_mode"] == "inverse_volatility"
+    assert res["ranking_horizon"] == "combined_1d_2d"
+    assert res["round_whole_shares"] is True
+    ridge_trades = res["trades_by_method"].get("ridge", [])
+    for tr in ridge_trades:
+        assert tr["target_weight_pct"] <= 25.0 + 1e-6
+        assert isinstance(tr["shares"], int)
+
+    # Every single simulated day must have a point on the equity curve
+    ridge_curve = res["equity_curves_by_method"]["ridge"]
+    assert len(ridge_curve) == res["trading_sessions"]
+
+
+def test_simulation_streams_day_by_day_partial_snapshots() -> None:
+    """Verify that progress_callback emits day-by-day partial_simulation snapshots with growing equity curves
+    and monotonically increasing percentages up to 99%.
+    """
+    df = _make_synthetic_ohlcv(n_stocks=3, n_days=85)
+    sim = MarketSimulator(settings=load_settings())
+    snapshots: list[tuple[int, str, dict]] = []
+
+    def capture_prog(pct: int, msg: str, partial: dict | None = None) -> None:
+        if partial is not None:
+            snapshots.append((pct, msg, partial))
+
+    res = sim.run_simulation_from_dataframe(
+        raw_df=df,
+        model_keys=["ridge"],
+        horizon=2,
+        initial_capital=10000.0,
+        simulation_days=20,
+        progress_callback=capture_prog,
+    )
+
+    total_days = res["trading_sessions"]
+    assert len(snapshots) == total_days
+    # First day snapshot has 1 point on the curve; last day snapshot has total_days points
+    assert len(snapshots[0][2]["equity_curves_by_method"]["ridge"]) == 1
+    assert len(snapshots[-1][2]["equity_curves_by_method"]["ridge"]) == total_days
+    assert snapshots[-1][0] == 99

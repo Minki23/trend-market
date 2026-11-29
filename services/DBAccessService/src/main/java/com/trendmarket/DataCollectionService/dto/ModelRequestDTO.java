@@ -90,4 +90,51 @@ public class ModelRequestDTO {
 
     @JsonProperty("training_years")
     private Integer trainingYears;
+
+    // Diversified Capital Allocation Parameters
+    private Double budget;
+
+    @JsonProperty("top_k")
+    private Integer topK;
+
+    @JsonProperty("max_allocation_pct")
+    private Double maxAllocationPct;
+
+    @JsonProperty("allocation_mode")
+    private String allocationMode;
+
+    @JsonProperty("ranking_horizon")
+    private String rankingHorizon;
+
+    @JsonProperty("min_predicted_return_pct")
+    private Double minPredictedReturnPct;
+
+    @JsonProperty("min_predicted_category")
+    private Integer minPredictedCategory;
+
+    @JsonProperty("round_whole_shares")
+    private Boolean roundWholeShares;
+
+    @JsonProperty("filter_unprofitable_after_fees")
+    private Boolean filterUnprofitableAfterFees;
+
+    private String preset;
+
+    @JsonProperty("commission_pct")
+    private Double commissionPct;
+
+    @JsonProperty("min_commission")
+    private Double minCommission;
+
+    @JsonProperty("slippage_pct")
+    private Double slippagePct;
+
+    @JsonProperty("fx_fee_pct")
+    private Double fxFeePct;
+
+    @JsonProperty("fixed_fee_per_trade")
+    private Double fixedFeePerTrade;
+
+    @JsonProperty("tax_rate_pct")
+    private Double taxRatePct;
 }

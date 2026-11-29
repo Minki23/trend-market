@@ -218,6 +218,11 @@ class SimulationDefaultsConfig:
     default_horizon: int = 2
     allowed_horizons: List[int] = field(default_factory=lambda: [1, 2, 3, 5, 7, 10])
     default_mode: str = "portfolio"
+    default_allocation_mode: str = "weighted"
+    default_max_allocation_pct: float = 25.0
+    default_ranking_horizon: str = "combined_1d_2d"
+    default_round_whole_shares: bool = True
+    default_filter_unprofitable_after_fees: bool = True
     default_top_k: int = 5
     default_simulation_days: int = 90
     min_predicted_return_pct: float = 0.0
@@ -294,6 +299,11 @@ def load_settings(config_path: Optional[Path] = None) -> Settings:
         default_horizon=int(sim_raw.get("default_horizon", 2)),
         allowed_horizons=[int(h) for h in sim_raw.get("allowed_horizons", [1, 2, 3, 5, 7, 10])],
         default_mode=str(sim_raw.get("default_mode", "portfolio")),
+        default_allocation_mode=str(sim_raw.get("default_allocation_mode", "weighted")),
+        default_max_allocation_pct=float(sim_raw.get("default_max_allocation_pct", 25.0)),
+        default_ranking_horizon=str(sim_raw.get("default_ranking_horizon", "combined_1d_2d")),
+        default_round_whole_shares=bool(sim_raw.get("default_round_whole_shares", True)),
+        default_filter_unprofitable_after_fees=bool(sim_raw.get("default_filter_unprofitable_after_fees", True)),
         default_top_k=int(sim_raw.get("default_top_k", 5)),
         default_simulation_days=int(sim_raw.get("default_simulation_days", 90)),
         min_predicted_return_pct=float(sim_raw.get("min_predicted_return_pct", 0.0)),

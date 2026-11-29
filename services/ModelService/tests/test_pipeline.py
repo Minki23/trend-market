@@ -27,6 +27,7 @@ from src.features.technical import (
 from src.features.volatility import add_volatility_features
 from src.models.registry import MODEL_DISPLAY_NAMES, build_model_pipeline
 from src.mqtt.mqtt_worker import ModelMqttWorker
+from src.prediction.allocator import build_diversified_investment_plan, compute_capped_diversified_weights
 from src.prediction.predictor import MultiModelComparator, StockPredictor
 from src.training.evaluation import compute_metrics
 from src.training.trainer import ModelTrainer
@@ -408,3 +409,89 @@ def test_end_to_end_2d_training_classification_comparison_and_mqtt(tmp_path: Pat
     progress_msgs = [(t, m) for t, m in published_messages if t == "model/progress"]
     assert len(result_msgs) == 3
     assert len(progress_msgs) >= 3
+    assert "investment_plan" in resp_cmp
+
+
+def test_diversified_investment_allocator_caps_and_fee_filter() -> None:
+    """Verify diversification per-stock cap (not everything into one stock), cash reserve retention,
+    whole-share rounding, and broker fee profitability filtering.
+    """
+    # 1. If only 2 stocks qualify and max_allocation_pct is 25%, each gets at most 25% and 50% stays in cash
+    w_two = compute_capped_diversified_weights([0.04, 0.02], [0.02, 0.02], allocation_mode="weighted", max_allocation_pct=25.0)
+    assert len(w_two) == 2
+    assert np.all(w_two <= 0.25 + 1e-9)
+    assert np.isclose(np.sum(w_two), 0.50)
+
+    # 2. If 5 stocks qualify and max_allocation_pct is 25%, weights sum to 1.0 and none exceeds 0.25
+    w_five = compute_capped_diversified_weights(
+        [0.10, 0.03, 0.02, 0.015, 0.01],
+        [0.015, 0.02, 0.02, 0.025, 0.03],
+        allocation_mode="inverse_volatility",
+        max_allocation_pct=25.0,
+    )
+    assert len(w_five) == 5
+    assert np.all(w_five <= 0.25 + 1e-9)
+    assert np.isclose(np.sum(w_five), 1.0)
+
+    sample_stocks = [
+        {
+            "stock_id": 1,
+            "ticker": "CDR.WA",
+            "name": "CD Projekt",
+            "close": 100.0,
+            "datetime": "2026-11-28",
+            "volatility_20d": 0.018,
+            "horizons": {
+                "1d": {"consensus": {"mean_predicted_return": 0.018, "mean_predicted_price": 101.8, "category_from_mean_return": 3}},
+                "2d": {"consensus": {"mean_predicted_return": 0.035, "mean_predicted_price": 103.5, "category_from_mean_return": 4}},
+            },
+        },
+        {
+            "stock_id": 2,
+            "ticker": "PKO.WA",
+            "name": "PKO BP",
+            "close": 50.0,
+            "datetime": "2026-11-28",
+            "volatility_20d": 0.014,
+            "horizons": {
+                "1d": {"consensus": {"mean_predicted_return": 0.012, "mean_predicted_price": 50.6, "category_from_mean_return": 3}},
+                "2d": {"consensus": {"mean_predicted_return": 0.028, "mean_predicted_price": 51.4, "category_from_mean_return": 4}},
+            },
+        },
+        {
+            "stock_id": 3,
+            "ticker": "TINY.WA",
+            "name": "Tiny Gain Below Broker Fee",
+            "close": 40.0,
+            "datetime": "2026-11-28",
+            "volatility_20d": 0.020,
+            "horizons": {
+                "1d": {"consensus": {"mean_predicted_return": 0.0005, "mean_predicted_price": 40.02, "category_from_mean_return": 3}},
+                "2d": {"consensus": {"mean_predicted_return": 0.001, "mean_predicted_price": 40.04, "category_from_mean_return": 3}},
+            },
+        },
+    ]
+
+    plan = build_diversified_investment_plan(
+        stocks_payload=sample_stocks,
+        budget=10000.0,
+        top_k=5,
+        max_allocation_pct=25.0,
+        allocation_mode="weighted",
+        ranking_horizon="combined_1d_2d",
+        min_predicted_return_pct=0.05,
+        min_predicted_category=3,
+        round_whole_shares=True,
+        filter_unprofitable_after_fees=True,
+        preset="gpw_standard",
+    )
+
+    # TINY.WA should be filtered out because +0.1% gain cannot cover 0.19% + min 3.00 PLN fees & slippage
+    assert plan["positions_count"] == 2
+    tickers_picked = [a["ticker"] for a in plan["allocations"]]
+    assert tickers_picked == ["CDR.WA", "PKO.WA"]
+    for alloc in plan["allocations"]:
+        assert alloc["actual_weight_pct"] <= 25.0 + 1e-6
+        assert isinstance(alloc["shares"], int)
+        assert alloc["expected_net_profit"] > 0.0
+    assert plan["unallocated_cash"] >= 5000.0

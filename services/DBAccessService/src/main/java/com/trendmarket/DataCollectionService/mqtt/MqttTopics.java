@@ -9,7 +9,9 @@ public final class MqttTopics {
     public static final String DATA = "data";
     public static final String STOCK = "stock";
     public static final String FETCH = "fetch_stocks";
+    public static final String FETCH_PRICES = "fetch_prices";
     public static final String PRICE = "price";
+    public static final String PRICE_PULL_COMPLETE = "price/pull-complete";
     public static final String INDICATOR_PRICE_CHECK = "indicator/price-check";
     public static final String INDICATOR_RESULT = "indicator/result";
 

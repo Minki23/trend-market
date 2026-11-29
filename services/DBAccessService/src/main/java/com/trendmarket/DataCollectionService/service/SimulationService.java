@@ -72,6 +72,19 @@ public class SimulationService {
 
     public void handleProgress(String payload) {
         modelPredictionService.handleProgress(payload);
+        try {
+            Map<String, Object> prog = objectMapper.readValue(
+                    payload,
+                    new TypeReference<Map<String, Object>>() {}
+            );
+            Object partialObj = prog.get("partial_simulation");
+            if (partialObj instanceof Map<?, ?>) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> partialMap = (Map<String, Object>) partialObj;
+                latestSimulationResult = partialMap;
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     public void handleResult(String payload) {
@@ -83,6 +96,17 @@ public class SimulationService {
             latestSimulationResult = result;
             Object reqIdObj = result.get("request_id");
             String requestId = reqIdObj != null ? reqIdObj.toString() : null;
+            String status = result.get("status") != null ? result.get("status").toString() : "ok";
+            Object elapsed = result.get("elapsed_sec");
+            modelPredictionService.recordActivityLog(
+                    "ok".equalsIgnoreCase(status) ? "SUCCESS" : "ERROR",
+                    "SimulationService",
+                    "ok".equalsIgnoreCase(status)
+                            ? String.format("Completed simulation (id=%s, elapsed=%ss)", requestId, elapsed)
+                            : String.format("Simulation error: %s", result.get("error")),
+                    requestId,
+                    100
+            );
 
             if (requestId != null) {
                 CompletableFuture<Map<String, Object>> future = pendingRequests.remove(requestId);
@@ -150,7 +174,10 @@ public class SimulationService {
 
         try {
             publishToMqtt(topic, request);
-            return future.get(Math.max(1L, timeoutSeconds), TimeUnit.SECONDS);
+            if (timeoutSeconds <= 0) {
+                return future.get();
+            }
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
             pendingRequests.remove(requestId, future);
             Map<String, Object> timeoutResp = new LinkedHashMap<>();

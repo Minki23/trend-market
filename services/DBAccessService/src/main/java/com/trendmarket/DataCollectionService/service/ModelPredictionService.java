@@ -142,9 +142,11 @@ public class ModelPredictionService {
             int pct = prog.get("percent") instanceof Number ? ((Number) prog.get("percent")).intValue() : 0;
             String status = prog.get("status") != null ? prog.get("status").toString() : "running";
             String level = "error".equalsIgnoreCase(status) ? "ERROR" : "INFO";
-            appendLog(level, "ModelService", String.format("[%d%%] %s", pct, msg), reqId, pct);
+            String action = prog.get("action") != null ? prog.get("action").toString() : "";
+            String source = action.startsWith("simulation") ? "SimulationService" : "ModelService";
+            appendLog(level, source, String.format("[%d%%] %s", pct, msg), reqId, pct);
         } catch (Exception e) {
-            logger.warn("Failed to parse ModelService progress payload: {}", e.getMessage());
+            logger.warn("Failed to parse progress payload: {}", e.getMessage());
         }
     }
 
@@ -189,6 +191,17 @@ public class ModelPredictionService {
             logger.error("Failed to parse ModelService result from MQTT: {}", e.getMessage(), e);
             appendLog("ERROR", "MQTT-In", "Failed to parse JSON result from model/result: " + e.getMessage(), null, 100);
         }
+    }
+
+    public void recordActivityLog(String level, String source, String message, String requestId, int percent) {
+        Map<String, Object> prog = new LinkedHashMap<>();
+        prog.put("request_id", requestId);
+        prog.put("status", "ERROR".equalsIgnoreCase(level) ? "error" : (percent >= 100 ? "completed" : "running"));
+        prog.put("percent", percent);
+        prog.put("message", message);
+        prog.put("timestamp", Instant.now().toString());
+        latestProgress = prog;
+        appendLog(level, source, message, requestId, percent);
     }
 
     private void appendLog(String level, String source, String message, String requestId, int percent) {
@@ -271,7 +284,10 @@ public class ModelPredictionService {
 
         try {
             publishToMqtt(topic, request);
-            return future.get(Math.max(1L, timeoutSeconds), TimeUnit.SECONDS);
+            if (timeoutSeconds <= 0) {
+                return future.get();
+            }
+            return future.get(timeoutSeconds, TimeUnit.SECONDS);
         } catch (TimeoutException e) {
             pendingRequests.remove(requestId, future);
             appendLog("WARN", "DBAccessService", String.format("Timed out after %ds waiting for reply on model/result (id=%s)", timeoutSeconds, requestId), requestId, 100);

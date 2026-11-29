@@ -131,9 +131,10 @@ class SimulationMqttWorker:
         percent: int,
         message: str,
         status: str = "running",
+        partial_simulation: Optional[Dict[str, Any]] = None,
     ) -> None:
         prog_topic = getattr(self.settings.mqtt, "progress_topic", "simulation/progress")
-        event = {
+        event: Dict[str, Any] = {
             "request_id": request_id,
             "action": action,
             "status": status,
@@ -141,6 +142,8 @@ class SimulationMqttWorker:
             "message": message,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
+        if partial_simulation is not None:
+            event["partial_simulation"] = partial_simulation
         try:
             self.publish_json(prog_topic, event)
         except Exception:
@@ -169,6 +172,11 @@ class SimulationMqttWorker:
                 "default_horizon": self.settings.simulation.default_horizon,
                 "allowed_horizons": self.settings.simulation.allowed_horizons,
                 "default_mode": self.settings.simulation.default_mode,
+                "default_allocation_mode": self.settings.simulation.default_allocation_mode,
+                "default_max_allocation_pct": self.settings.simulation.default_max_allocation_pct,
+                "default_ranking_horizon": self.settings.simulation.default_ranking_horizon,
+                "default_round_whole_shares": self.settings.simulation.default_round_whole_shares,
+                "default_filter_unprofitable_after_fees": self.settings.simulation.default_filter_unprofitable_after_fees,
                 "default_top_k": self.settings.simulation.default_top_k,
                 "default_simulation_days": self.settings.simulation.default_simulation_days,
                 "min_predicted_return_pct": self.settings.simulation.min_predicted_return_pct,
@@ -193,7 +201,15 @@ class SimulationMqttWorker:
         simulation_mode = str(req.get("simulation_mode") or self.settings.simulation.default_mode).lower().strip()
         if simulation_mode not in ("portfolio", "per_stock"):
             simulation_mode = "portfolio"
-        allocation_mode = str(req.get("allocation_mode") or "equal").lower().strip()
+        allocation_mode = str(req.get("allocation_mode") or self.settings.simulation.default_allocation_mode).lower().strip()
+        max_allocation_pct = float(req["max_allocation_pct"]) if req.get("max_allocation_pct") is not None else self.settings.simulation.default_max_allocation_pct
+        ranking_horizon = str(req.get("ranking_horizon") or self.settings.simulation.default_ranking_horizon).lower().strip()
+        round_whole_shares = bool(req["round_whole_shares"]) if req.get("round_whole_shares") is not None else self.settings.simulation.default_round_whole_shares
+        filter_unprofitable = (
+            bool(req["filter_unprofitable_after_fees"])
+            if req.get("filter_unprofitable_after_fees") is not None
+            else self.settings.simulation.default_filter_unprofitable_after_fees
+        )
         top_k = int(req.get("top_k") or self.settings.simulation.default_top_k)
         simulation_days = int(req.get("simulation_days") or self.settings.simulation.default_simulation_days)
         sim_start_date = req.get("sim_start_date") or None
@@ -217,7 +233,10 @@ class SimulationMqttWorker:
             model_keys = ["all"] if m_str in ("all", "*", "compare") else [m_str]
 
         action_name = "compare" if (model_keys == ["all"] or len(model_keys) > 1) else "run"
-        prog_cb = lambda pct, msg: self._emit_progress(req_id, f"simulation/{action_name}", pct, msg)
+        prog_cb = lambda pct, msg, partial=None: self._emit_progress(
+            req_id, f"simulation/{action_name}", pct, msg, partial_simulation=partial
+        )
+        live_step_delay = 0.035 if self._client is not None else 0.0
 
         if self.raw_df_provider is not None:
             raw_df = self.raw_df_provider(stock_ids)
@@ -229,6 +248,10 @@ class SimulationMqttWorker:
                 deduction_cfg=ded_cfg,
                 simulation_mode=simulation_mode,
                 allocation_mode=allocation_mode,
+                max_allocation_pct=max_allocation_pct,
+                ranking_horizon=ranking_horizon,
+                round_whole_shares=round_whole_shares,
+                filter_unprofitable_after_fees=filter_unprofitable,
                 top_k=top_k,
                 simulation_days=simulation_days,
                 sim_start_date=sim_start_date,
@@ -239,6 +262,7 @@ class SimulationMqttWorker:
                 take_profit_pct=take_profit,
                 thresholds=thresholds,
                 progress_callback=prog_cb,
+                step_delay_sec=live_step_delay,
             )
         else:
             sim_out = self.simulator.run_simulation_for_stocks(
@@ -250,6 +274,10 @@ class SimulationMqttWorker:
                 deduction_cfg=ded_cfg,
                 simulation_mode=simulation_mode,
                 allocation_mode=allocation_mode,
+                max_allocation_pct=max_allocation_pct,
+                ranking_horizon=ranking_horizon,
+                round_whole_shares=round_whole_shares,
+                filter_unprofitable_after_fees=filter_unprofitable,
                 top_k=top_k,
                 simulation_days=simulation_days,
                 sim_start_date=sim_start_date,
@@ -261,6 +289,7 @@ class SimulationMqttWorker:
                 thresholds=thresholds,
                 loader=self.loader,
                 progress_callback=prog_cb,
+                step_delay_sec=live_step_delay,
             )
 
         return {

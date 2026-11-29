@@ -40,6 +40,9 @@ public class PriceService {
 	private final int indicatorBatchSize;
 	private final java.util.concurrent.atomic.AtomicBoolean indicatorCalculationRunning =
 			new java.util.concurrent.atomic.AtomicBoolean();
+	private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<Map<String, Object>>> pendingPricePulls =
+			new java.util.concurrent.ConcurrentHashMap<>();
+	private volatile java.util.concurrent.CompletableFuture<Map<String, Object>> latestPricePullFuture = null;
 
 	public PriceService(StockService stockService, PriceRepository priceRepository,
 			@Qualifier("mqttOutboundChannel") MessageChannel mqttOutboundChannel, StockRepository stockRepository,
@@ -62,25 +65,115 @@ public class PriceService {
 
 	public void pullPricesFromAPI() {
 		Map<String, String> stockNames = stockService.getAllNamesFromDatabase();
-		sendPriceFetchRequest(stockNames.keySet());
+		sendPriceFetchRequest(stockNames.keySet(), null);
 	}
 
 	public void pullPricesForStocksWithPrices() {
-		sendPriceFetchRequest(new LinkedHashSet<>(priceRepository.findDistinctTickers()));
+		sendPriceFetchRequest(new LinkedHashSet<>(priceRepository.findDistinctTickers()), null);
+	}
+
+	public Map<String, Object> pullPricesAndAwait(boolean pullAllStocks, long timeoutSeconds) {
+		Collection<String> tickers = pullAllStocks
+				? stockService.getAllNamesFromDatabase().keySet()
+				: new LinkedHashSet<>(priceRepository.findDistinctTickers());
+		if (tickers.isEmpty()) {
+			tickers = stockService.getAllNamesFromDatabase().keySet();
+		}
+		String requestId = "pull-" + UUID.randomUUID().toString().substring(0, 8);
+		java.util.concurrent.CompletableFuture<Map<String, Object>> future = new java.util.concurrent.CompletableFuture<>();
+		pendingPricePulls.put(requestId, future);
+		latestPricePullFuture = future;
+		try {
+			sendPriceFetchRequest(tickers, requestId);
+			if (timeoutSeconds <= 0) {
+				return future.get();
+			}
+			return future.get(timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS);
+		} catch (java.util.concurrent.TimeoutException e) {
+			pendingPricePulls.remove(requestId, future);
+			Map<String, Object> timeoutMap = new LinkedHashMap<>();
+			timeoutMap.put("request_id", requestId);
+			timeoutMap.put("status", "timeout");
+			timeoutMap.put("total", tickers.size());
+			timeoutMap.put("message", "Timed out after " + timeoutSeconds + "s waiting for YfinanceService price/pull-complete");
+			return timeoutMap;
+		} catch (InterruptedException e) {
+			pendingPricePulls.remove(requestId, future);
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("Interrupted while waiting for price pull completion", e);
+		} catch (java.util.concurrent.ExecutionException e) {
+			pendingPricePulls.remove(requestId, future);
+			throw new IllegalStateException("Price pull failed", e.getCause());
+		}
+	}
+
+	public void handlePricePullComplete(String payload) {
+		try {
+			Map<String, Object> event = objectMapper.readValue(
+					payload,
+					new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {}
+			);
+			Object reqIdObj = event.get("request_id");
+			String reqId = reqIdObj != null ? reqIdObj.toString().trim() : null;
+			logger.info(String.format("Received price/pull-complete event: request_id=%s, sent=%s, skipped=%s, failed=%s",
+					reqId, event.get("sent"), event.get("skipped"), event.get("failed")));
+			if (reqId != null && !reqId.isEmpty()) {
+				java.util.concurrent.CompletableFuture<Map<String, Object>> future = pendingPricePulls.remove(reqId);
+				if (future != null) {
+					future.complete(event);
+					return;
+				}
+			}
+			java.util.concurrent.CompletableFuture<Map<String, Object>> fallback = latestPricePullFuture;
+			if (fallback != null && !fallback.isDone()) {
+				fallback.complete(event);
+			}
+		} catch (Exception e) {
+			logger.log(Level.WARNING, "Failed to parse price/pull-complete payload: " + e.getMessage(), e);
+		}
 	}
 
 	public List<String> getTickersWithPrices() {
 		return priceRepository.findDistinctTickers();
 	}
 
-	private void sendPriceFetchRequest(Collection<String> tickers) {
+	public Map<String, String> getLatestPriceDatesPerTicker() {
+		Map<String, String> latestByTicker = new LinkedHashMap<>();
+		for (Object[] row : priceRepository.findLatestDateTimePerTicker()) {
+			if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+				String ticker = row[0].toString().trim();
+				LocalDateTime maxDt = (LocalDateTime) row[1];
+				latestByTicker.put(ticker, maxDt.toLocalDate().toString());
+			}
+		}
+		return latestByTicker;
+	}
+
+	private void sendPriceFetchRequest(Collection<String> tickers, String requestId) {
 		String payload;
 		try {
-			payload = objectMapper.writeValueAsString(tickers);
+			Map<String, String> dbLatestDates = getLatestPriceDatesPerTicker();
+			Map<String, String> tickerToLatestDate = new LinkedHashMap<>();
+			for (String ticker : tickers) {
+				if (ticker == null || ticker.isBlank()) {
+					continue;
+				}
+				String clean = ticker.trim();
+				tickerToLatestDate.put(clean, dbLatestDates.get(clean));
+			}
+			if (requestId != null && !requestId.isBlank()) {
+				Map<String, Object> envelope = new LinkedHashMap<>();
+				envelope.put("request_id", requestId);
+				envelope.put("tickers", tickerToLatestDate);
+				payload = objectMapper.writeValueAsString(envelope);
+			} else {
+				payload = objectMapper.writeValueAsString(tickerToLatestDate);
+			}
 		} catch (Exception e) {
 			throw new IllegalStateException("Couldn't serialize price fetch tickers", e);
 		}
-		logger.info("Received call, pulling prices");
+		logger.info(String.format("Dispatched incremental price pull for %d tickers (requestId=%s)",
+				tickers.size(), requestId != null ? requestId : "none"));
 		mqttOutboundChannel
 				.send(MessageBuilder.withPayload(payload).setHeader(MqttHeaders.TOPIC, "fetch_prices").build());
 	}
@@ -98,10 +191,34 @@ public class PriceService {
 		}
 	}
 
+	public Map<String, Object> runIndicatorCheckSync() {
+		long waitStart = System.nanoTime();
+		while (!indicatorCalculationRunning.compareAndSet(false, true)) {
+			try {
+				Thread.sleep(250);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+				throw new IllegalStateException("Interrupted waiting for indicator lock", e);
+			}
+			if (elapsedMillis(waitStart) > 300_000) {
+				Map<String, Object> busy = new LinkedHashMap<>();
+				busy.put("status", "already_running");
+				busy.put("message", "Indicator calculation was already running and did not finish within timeout");
+				return busy;
+			}
+		}
+		return executeIndicatorCheckInternal();
+	}
+
 	private void requestIndicatorCheck() {
+		executeIndicatorCheckInternal();
+	}
+
+	private Map<String, Object> executeIndicatorCheckInternal() {
 		long requestStartedAt = System.nanoTime();
 		logger.info("Indicator calculation started");
 		int tickerCount = 0;
+		int skippedTickers = 0;
 		int recordCount = 0;
 		Map<String, PendingIndicatorBatch> pendingBatches = new LinkedHashMap<>();
 		try {
@@ -112,28 +229,32 @@ public class PriceService {
 				long tickerStartedAt = System.nanoTime();
 				try {
 					logger.info(String.format("Loading indicator batch: ticker=%s", ticker));
-					List<StockPrice> stockPrices = priceRepository.findByStock_TickerOrderByDateTimeAsc(ticker);
+					List<StockPrice> allStockPrices = priceRepository.findByStock_TickerOrderByDateTimeAsc(ticker);
 					logger.info(String.format("Indicator batch loaded: ticker=%s, records=%d",
-							ticker, stockPrices.size()));
+							ticker, allStockPrices.size()));
 					LocalDateTime latestIndicatorDatetime =
 							technicalIndicatorService.getLatestIndicatorDatetime(ticker);
 					int existingRecordCount = 0;
+					int newRecordCount = allStockPrices.size();
 					if (latestIndicatorDatetime != null) {
-						existingRecordCount = (int) stockPrices.stream()
+						existingRecordCount = (int) allStockPrices.stream()
 								.filter(price -> !price.getDateTime().isAfter(latestIndicatorDatetime))
 								.count();
-						stockPrices = stockPrices.stream()
+						newRecordCount = (int) allStockPrices.stream()
 								.filter(price -> price.getDateTime().isAfter(latestIndicatorDatetime))
-								.toList();
+								.count();
 					}
 					logger.info(String.format(
-							"Indicator records filtered: ticker=%s, latestIndicatorDatetime=%s, skipped=%d, new=%d",
-							ticker, latestIndicatorDatetime, existingRecordCount, stockPrices.size()));
-					if (stockPrices.isEmpty()) {
+							"Indicator records checked: ticker=%s, latestIndicatorDatetime=%s, existing=%d, new=%d",
+							ticker, latestIndicatorDatetime, existingRecordCount, newRecordCount));
+					if (newRecordCount <= 0) {
+						skippedTickers++;
 						logger.info(String.format("Indicator batch skipped: ticker=%s, no new records", ticker));
 						continue;
 					}
-					List<IndicatorPriceDTO> prices = stockPrices.stream()
+					// Send full price history so rolling indicators (SMA20, EMA26, MACD, RSI14, Bollinger, ATR14, OBV)
+					// have complete warm-up context; TechnicalIndicatorService only persists rows > latestIndicatorDatetime.
+					List<IndicatorPriceDTO> prices = allStockPrices.stream()
 							.map(price -> new IndicatorPriceDTO(
 									ticker,
 									price.getDateTime(),
@@ -147,16 +268,16 @@ public class PriceService {
 							.toList();
 					String payload = objectMapper.writeValueAsString(prices);
 					java.util.concurrent.CompletableFuture<Integer> resultFuture =
-							technicalIndicatorService.registerBatch(ticker);
-					logger.info(String.format("Sending indicator batch: ticker=%s, records=%d, payloadBytes=%d",
-							ticker, prices.size(), payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length));
+							technicalIndicatorService.registerBatch(ticker, latestIndicatorDatetime);
+					logger.info(String.format("Sending indicator batch: ticker=%s, fullRecords=%d, newRecords=%d, payloadBytes=%d",
+							ticker, prices.size(), newRecordCount, payload.getBytes(java.nio.charset.StandardCharsets.UTF_8).length));
 					try {
 						mqttOutboundChannel.send(MessageBuilder.withPayload(payload)
 								.setHeader(MqttHeaders.TOPIC, MqttTopics.INDICATOR_PRICE_CHECK)
 								.build());
 						pendingBatches.put(
 								ticker,
-								new PendingIndicatorBatch(resultFuture, tickerStartedAt, prices.size())
+								new PendingIndicatorBatch(resultFuture, tickerStartedAt, newRecordCount)
 						);
 						logger.info(String.format("Indicator batch sent: ticker=%s, pending=%d/%d",
 								ticker, pendingBatches.size(), indicatorBatchSize));
@@ -177,12 +298,24 @@ public class PriceService {
 			int[] persisted = awaitPendingBatches(pendingBatches);
 			tickerCount += persisted[0];
 			recordCount += persisted[1];
+			long totalMs = elapsedMillis(requestStartedAt);
 			logger.info(String.format(
-				"Indicator requests prepared: tickers=%d, records=%d, totalMs=%d",
-				tickerCount, recordCount,
-				elapsedMillis(requestStartedAt)));
+				"Indicator requests completed: tickersUpdated=%d, tickersSkipped=%d, newRecordsPersisted=%d, totalMs=%d",
+				tickerCount, skippedTickers, recordCount, totalMs));
+			Map<String, Object> summary = new LinkedHashMap<>();
+			summary.put("status", "completed");
+			summary.put("tickers_updated", tickerCount);
+			summary.put("tickers_skipped", skippedTickers);
+			summary.put("records_persisted", recordCount);
+			summary.put("elapsed_ms", totalMs);
+			return summary;
 		} catch (Exception exception) {
 			logger.log(java.util.logging.Level.SEVERE, "Indicator calculation request failed", exception);
+			Map<String, Object> err = new LinkedHashMap<>();
+			err.put("status", "error");
+			err.put("error", exception.getMessage());
+			err.put("elapsed_ms", elapsedMillis(requestStartedAt));
+			return err;
 		} finally {
 			indicatorCalculationRunning.set(false);
 		}

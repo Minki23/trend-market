@@ -69,6 +69,10 @@ public class MqttMessageHandler {
                 priceService.pushPricesToDatabase(pricesList);
             }
 
+            if (MqttTopics.PRICE_PULL_COMPLETE.equals(topic)) {
+                priceService.handlePricePullComplete(payload);
+            }
+
             if (MqttTopics.INDICATOR_RESULT.equals(topic)) {
                 technicalIndicatorService.saveResult(payload);
             }

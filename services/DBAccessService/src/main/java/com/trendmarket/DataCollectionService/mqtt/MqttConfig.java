@@ -41,6 +41,7 @@ public class MqttConfig {
                         "DataCollectionService-in",
                         "stock",
                         "price",
+                        MqttTopics.PRICE_PULL_COMPLETE,
                         MqttTopics.INDICATOR_RESULT,
                         MqttTopics.MODEL_RESULT,
                         MqttTopics.MODEL_PROGRESS,

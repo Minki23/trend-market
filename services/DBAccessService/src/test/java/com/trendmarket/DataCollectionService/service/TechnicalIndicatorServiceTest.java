@@ -124,4 +124,22 @@ class TechnicalIndicatorServiceTest {
         assertEquals(Boolean.FALSE, service.getLatestDateContinuity().get("TEST"));
         assertEquals(Boolean.FALSE, service.getLatestDateContinuity("TEST"));
     }
+
+    @Test
+    void persistsOnlyNewRowsAfterCutoffDatetimeWhenProvided() throws Exception {
+        LocalDateTime cutoff = LocalDateTime.of(2026, 1, 1, 0, 0);
+        CompletableFuture<Integer> pending = service.registerBatch("TEST", cutoff);
+        String payload = """
+                [
+                  {"ticker":"TEST","recordCount":3,"datetime":"2025-12-31T00:00:00","dateContinuity":true,"twoCrows":false,"sma20":1.2},
+                  {"ticker":"TEST","recordCount":3,"datetime":"2026-01-01T00:00:00","dateContinuity":true,"twoCrows":false,"sma20":1.3},
+                  {"ticker":"TEST","recordCount":3,"datetime":"2026-01-02T00:00:00","dateContinuity":true,"twoCrows":false,"sma20":1.5}
+                ]
+                """;
+
+        service.saveResult(payload);
+
+        assertEquals(1, service.awaitBatch("TEST", pending));
+        verify(indicatorRepository, times(1)).save(any(TechnicalIndicator.class));
+    }
 }

@@ -1,5 +1,7 @@
+import inspect
 import json
 from pathlib import Path
+import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import joblib
@@ -24,6 +26,117 @@ from src.simulation.models_support import (
     is_classification_model,
 )
 from src.simulation.tax_engine import DeductionConfig, TaxAndFeeLedger
+
+
+def compute_capped_diversified_weights(
+    raw_scores: Sequence[float],
+    volatilities: Sequence[float],
+    allocation_mode: str = "weighted",
+    max_allocation_pct: float = 25.0,
+) -> np.ndarray:
+    """Compute diversified portfolio weights across `N` selected positions with a strict per-stock cap.
+
+    - Supports `allocation_mode` in (`"weighted"`, `"equal"`, `"inverse_volatility"`).
+    - No single stock can exceed `max_weight = clamp(max_allocation_pct / 100.0, 0.01, 1.0)`.
+    - If `N * max_weight < 1.0` (e.g. only 1 or 2 stocks qualify and `max_allocation_pct == 25%`),
+      each stock receives at most `max_weight` (25%) and the remaining capital stays safely in cash.
+    """
+    n = len(raw_scores)
+    if n == 0:
+        return np.array([], dtype=np.float64)
+
+    max_w = float(np.clip(float(max_allocation_pct) / 100.0, 0.01, 1.0))
+    mode = str(allocation_mode or "weighted").lower().strip()
+
+    scores = np.maximum(np.asarray(raw_scores, dtype=np.float64), 1e-5)
+    vols = np.maximum(np.asarray(volatilities, dtype=np.float64), 0.005)
+
+    if mode == "equal":
+        base = np.ones(n, dtype=np.float64)
+    elif mode in ("inverse_volatility", "risk_adjusted", "inv_vol"):
+        base = scores / vols
+    else:
+        base = scores
+
+    base_sum = float(np.sum(base))
+    if base_sum <= 1e-12:
+        weights = np.full(n, 1.0 / n, dtype=np.float64)
+    else:
+        weights = base / base_sum
+
+    capped_mask = np.zeros(n, dtype=bool)
+    for _ in range(n + 2):
+        over = (weights > max_w + 1e-9) & (~capped_mask)
+        if not np.any(over):
+            break
+        weights[over] = max_w
+        capped_mask[over] = True
+        uncapped = ~capped_mask
+        if not np.any(uncapped):
+            break
+        remaining_budget = max(0.0, 1.0 - float(np.sum(weights[capped_mask])))
+        uncapped_base = base[uncapped]
+        uncapped_sum = float(np.sum(uncapped_base))
+        if uncapped_sum > 1e-12:
+            weights[uncapped] = remaining_budget * (uncapped_base / uncapped_sum)
+        else:
+            weights[uncapped] = remaining_budget / float(np.sum(uncapped))
+
+    weights = np.minimum(weights, max_w)
+    return weights
+
+
+MODEL_COST_WEIGHTS: Dict[str, float] = {
+    "dummy": 0.4,
+    "momentum_baseline": 0.5,
+    "mean_reversion_baseline": 0.5,
+    "linear_regression": 0.8,
+    "ridge": 0.8,
+    "lasso": 1.0,
+    "elastic_net": 1.0,
+    "bayesian_ridge": 1.0,
+    "huber": 1.4,
+    "sgd_regressor": 1.0,
+    "random_forest": 3.0,
+    "extra_trees": 2.8,
+    "hist_gradient_boosting": 2.5,
+    "xgboost": 2.8,
+    "lightgbm": 2.2,
+    "catboost": 4.2,
+    "mlp_regressor": 3.5,
+    "voting_regressor": 5.5,
+    "dummy_classifier": 0.4,
+    "logistic_regression": 1.5,
+    "sgd_classifier": 1.4,
+    "random_forest_clf": 3.2,
+    "extra_trees_clf": 3.0,
+    "hist_gradient_boosting_clf": 3.5,
+    "xgboost_clf": 4.5,
+    "lightgbm_clf": 3.8,
+    "catboost_clf": 5.5,
+    "mlp_classifier": 4.0,
+    "voting_classifier": 7.5,
+}
+
+
+def _invoke_progress_cb(
+    cb: Optional[Callable[..., None]],
+    pct: int,
+    msg: str,
+    partial_simulation: Optional[Dict[str, Any]] = None,
+) -> None:
+    if cb is None:
+        return
+    try:
+        sig = inspect.signature(cb)
+        params = list(sig.parameters.values())
+        accepts_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+        if accepts_varargs or len(params) >= 3:
+            cb(pct, msg, partial_simulation)
+        else:
+            cb(pct, msg)
+    except TypeError:
+        cb(pct, msg)
 
 
 class MarketSimulator:
@@ -77,8 +190,11 @@ class MarketSimulator:
         target_col = f"target_{int(horizon)}d"
 
         if len(train_df) >= 12:
-            X_tr = train_df[feature_cols]
-            y_tr = train_df[target_col]
+            # Cap training rows to a recent window so fitting 29 models stays fast and responsive
+            max_rows = 12000 if model_key not in ("voting_classifier", "catboost_clf", "xgboost_clf", "voting_regressor", "catboost") else 8000
+            fit_df = train_df.tail(max_rows) if len(train_df) > max_rows else train_df
+            X_tr = fit_df[feature_cols]
+            y_tr = fit_df[target_col]
             eff_params: Optional[Dict[str, Any]] = None
             if len(X_tr) <= len(feature_cols) and model_key in ("linear_regression", "linear", "huber", "sgd_regressor"):
                 eff_params = {"alpha": max(1.0, float(len(feature_cols)) / max(1, len(X_tr)))}
@@ -141,7 +257,11 @@ class MarketSimulator:
         horizon: int,
         deduction_cfg: DeductionConfig,
         simulation_mode: str = "portfolio",
-        allocation_mode: str = "equal",
+        allocation_mode: str = "weighted",
+        max_allocation_pct: float = 25.0,
+        ranking_horizon: str = "combined_1d_2d",
+        round_whole_shares: bool = True,
+        filter_unprofitable_after_fees: bool = True,
         top_k: int = 5,
         min_predicted_return_pct: float = 0.0,
         min_predicted_category: int = 1,
@@ -167,6 +287,7 @@ class MarketSimulator:
         )
         min_ret_decimal = float(min_predicted_return_pct) / 100.0
         eff_t = normalize_thresholds(thresholds)
+        eff_max_alloc_pct = 100.0 if simulation_mode == "per_stock" else float(np.clip(float(max_allocation_pct), 5.0, 100.0))
 
         if rebalance_dates:
             first_dt_str = pd.Timestamp(rebalance_dates[0]).strftime("%Y-%m-%d")
@@ -194,6 +315,8 @@ class MarketSimulator:
             if day_slice.empty:
                 continue
 
+            score_col = "ranking_score" if "ranking_score" in day_slice.columns else "predicted_return"
+
             if is_buy_and_hold:
                 qualifying = day_slice.sort_values("stock_id", ascending=True)
                 if simulation_mode == "portfolio":
@@ -202,7 +325,9 @@ class MarketSimulator:
                 cond = (day_slice["predicted_return"] >= min_ret_decimal) & (
                     day_slice["predicted_category"] >= int(min_predicted_category)
                 )
-                qualifying = day_slice[cond].sort_values("predicted_return", ascending=False)
+                if "predicted_return_1d" in day_slice.columns and ranking_horizon == "combined_1d_2d":
+                    cond = cond & (day_slice["predicted_return_1d"] >= min(0.0, min_ret_decimal))
+                qualifying = day_slice[cond].sort_values(score_col, ascending=False)
                 if simulation_mode == "portfolio":
                     qualifying = qualifying.head(max(1, int(top_k)))
 
@@ -211,11 +336,21 @@ class MarketSimulator:
 
             if not qualifying.empty:
                 n_pos = len(qualifying)
-                if allocation_mode == "weighted" and not is_buy_and_hold and n_pos > 1:
-                    pos_scores = np.maximum(qualifying["predicted_return"].to_numpy(dtype=np.float64), 1e-4)
-                    weights = pos_scores / np.sum(pos_scores)
-                else:
+                if is_buy_and_hold:
                     weights = np.full(n_pos, 1.0 / n_pos, dtype=np.float64)
+                else:
+                    pos_scores = qualifying[score_col].to_numpy(dtype=np.float64)
+                    pos_vols = (
+                        qualifying["volatility_20d"].fillna(0.02).to_numpy(dtype=np.float64)
+                        if "volatility_20d" in qualifying.columns
+                        else np.full(n_pos, 0.02, dtype=np.float64)
+                    )
+                    weights = compute_capped_diversified_weights(
+                        raw_scores=pos_scores,
+                        volatilities=pos_vols,
+                        allocation_mode=allocation_mode,
+                        max_allocation_pct=eff_max_alloc_pct,
+                    )
 
                 step_gross_pnl_sum = 0.0
                 step_net_pnl_sum = 0.0
@@ -235,6 +370,17 @@ class MarketSimulator:
                     raw_exit_p = float(row["future_exit_close"])
                     fwd_low = float(row.get("forward_min_low", raw_exit_p))
                     fwd_high = float(row.get("forward_max_high", raw_exit_p))
+                    pred_ret = float(row.get("predicted_return", 0.0))
+
+                    if not is_buy_and_hold and filter_unprofitable_after_fees:
+                        est_shares, est_pre_tax_net = ledger.estimate_expected_pre_tax_net_pnl(
+                            allocated_capital=alloc_net,
+                            entry_price=entry_p,
+                            expected_return=pred_ret,
+                            round_whole_shares=round_whole_shares,
+                        )
+                        if est_shares <= 0.0 or est_pre_tax_net <= 0.0:
+                            continue
 
                     if is_buy_and_hold:
                         resolved_exit_p, exit_reason = raw_exit_p, f"Hold {horizon}d"
@@ -254,8 +400,12 @@ class MarketSimulator:
                         entry_price=entry_p,
                         exit_price=resolved_exit_p,
                         direction=1,
+                        round_whole_shares=(round_whole_shares and not is_buy_and_hold),
                     )
-                    raw_gross_pnl = alloc_gross * breakdown.gross_return_pct
+                    if breakdown.shares <= 0.0:
+                        continue
+
+                    raw_gross_pnl = breakdown.allocated_capital * breakdown.gross_return_pct
                     step_gross_pnl_sum += raw_gross_pnl
                     step_net_pnl_sum += breakdown.net_pnl
 
@@ -280,8 +430,9 @@ class MarketSimulator:
                             "exit_price": breakdown.exit_raw_price,
                             "effective_entry_price": breakdown.entry_effective_price,
                             "effective_exit_price": breakdown.exit_effective_price,
-                            "allocated_capital": round(alloc_net, 2),
-                            "shares": round(breakdown.shares, 4),
+                            "target_weight_pct": round(w * 100.0, 2),
+                            "allocated_capital": round(breakdown.allocated_capital, 2),
+                            "shares": int(breakdown.shares) if (round_whole_shares and not is_buy_and_hold) else round(breakdown.shares, 4),
                             "predicted_return": round(pred_ret, 6),
                             "predicted_return_pct": f"{pred_ret:+.2%}",
                             "predicted_price": round(entry_p * (1.0 + pred_ret), 4),
@@ -487,6 +638,219 @@ class MarketSimulator:
             "trades": trades,
         }
 
+    @staticmethod
+    def _expand_curve_to_all_dates(
+        raw_curve: List[Dict[str, Any]],
+        all_sim_dates: Sequence[pd.Timestamp],
+        initial_capital: float,
+    ) -> List[Dict[str, Any]]:
+        """Ensure `equity_curve` has a point for every single day in `all_sim_dates`
+        (linearly interpolating intermediate days when holding horizon > 1d).
+        """
+        if not all_sim_dates:
+            return raw_curve
+        by_date: Dict[str, Dict[str, Any]] = {}
+        for pt in raw_curve:
+            by_date[str(pt["date"])] = dict(pt)
+
+        all_dt_strs = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in all_sim_dates]
+        known_indices: List[int] = [i for i, ds in enumerate(all_dt_strs) if ds in by_date]
+        if not known_indices:
+            return raw_curve
+
+        expanded: List[Dict[str, Any]] = []
+        peak_net = float(initial_capital)
+
+        for idx, ds in enumerate(all_dt_strs):
+            if ds in by_date:
+                pt = dict(by_date[ds])
+                net_v = float(pt.get("net_equity", initial_capital))
+                if net_v > peak_net:
+                    peak_net = net_v
+                expanded.append(pt)
+                continue
+
+            # Find surrounding known points for smooth intermediate day progression
+            prev_i = max([ki for ki in known_indices if ki < idx], default=known_indices[0])
+            next_i = min([ki for ki in known_indices if ki > idx], default=known_indices[-1])
+            p0 = by_date[all_dt_strs[prev_i]]
+            p1 = by_date[all_dt_strs[next_i]]
+            frac = ((idx - prev_i) / max(1, next_i - prev_i)) if next_i > prev_i else 1.0
+
+            g_val = round(float(p0["gross_equity"]) + frac * (float(p1["gross_equity"]) - float(p0["gross_equity"])), 2)
+            n_val = round(float(p0["net_equity"]) + frac * (float(p1["net_equity"]) - float(p0["net_equity"])), 2)
+            if n_val > peak_net:
+                peak_net = n_val
+            dd = round(((peak_net - n_val) / peak_net) * 100.0, 2) if peak_net > 0 else 0.0
+
+            expanded.append(
+                {
+                    "date": ds,
+                    "gross_equity": g_val,
+                    "net_equity": n_val,
+                    "cumulative_tax": round(float(p0.get("cumulative_tax", 0.0)), 2),
+                    "cumulative_fees": round(float(p0.get("cumulative_fees", 0.0)), 2),
+                    "drawdown_pct": dd,
+                }
+            )
+        return expanded
+
+    @staticmethod
+    def _build_partial_simulation_snapshot(
+        details_by_method: Dict[str, Dict[str, Any]],
+        target_keys: Sequence[str],
+        cutoff_date_str: Optional[str],
+        eff_h: int,
+        simulation_mode: str,
+        allocation_mode: str,
+        eff_max_alloc: float,
+        eff_rank_h: str,
+        round_whole_shares: bool,
+        filter_unprofitable_after_fees: bool,
+        top_k: int,
+        initial_capital: float,
+        sim_first_dt: pd.Timestamp,
+        current_dt_str: str,
+        completed_days: int,
+        total_days: int,
+        rebalance_steps: int,
+        stocks_evaluated: int,
+        min_predicted_return_pct: float,
+        min_predicted_category: int,
+        stop_loss_pct: Optional[float],
+        take_profit_pct: Optional[float],
+        ded_cfg: DeductionConfig,
+        eff_t: List[float],
+    ) -> Dict[str, Any]:
+        """Build a live partial simulation payload sliced up to `cutoff_date_str` so the UI chart,
+        KPI cards, leaderboard, and trades table render and animate day-by-day as the simulation runs.
+        """
+        partial_curves: Dict[str, List[Dict[str, Any]]] = {}
+        partial_trades: Dict[str, List[Dict[str, Any]]] = {}
+        partial_tickers: Dict[str, List[Dict[str, Any]]] = {}
+        partial_leaderboard: List[Dict[str, Any]] = []
+
+        for m_key, m_res in details_by_method.items():
+            full_curve = m_res["equity_curve"]
+            full_trades = m_res["trades"]
+            base_summary = dict(m_res["summary"])
+
+            if cutoff_date_str is not None:
+                c_slice = [pt for pt in full_curve if str(pt["date"]) <= cutoff_date_str]
+                if not c_slice and full_curve:
+                    c_slice = [full_curve[0]]
+                t_slice = [tr for tr in full_trades if str(tr["entry_date"]) <= cutoff_date_str]
+            else:
+                c_slice = full_curve
+                t_slice = full_trades
+
+            partial_curves[m_key] = c_slice
+            partial_trades[m_key] = t_slice[:250]
+            partial_tickers[m_key] = m_res["per_ticker_breakdown"]
+
+            if c_slice:
+                last_pt = c_slice[-1]
+                g_cap = float(last_pt.get("gross_equity", initial_capital))
+                n_cap = float(last_pt.get("net_equity", initial_capital))
+                g_prof = g_cap - initial_capital
+                n_prof = n_cap - initial_capital
+                g_ret = (g_prof / initial_capital) * 100.0 if initial_capital > 0 else 0.0
+                n_ret = (n_prof / initial_capital) * 100.0 if initial_capital > 0 else 0.0
+                c_tax = float(last_pt.get("cumulative_tax", 0.0))
+                c_fees = float(last_pt.get("cumulative_fees", 0.0))
+                max_dd = max((float(pt.get("drawdown_pct", 0.0)) for pt in c_slice), default=0.0)
+                t_cnt = len(t_slice)
+                w_cnt = sum(1 for tr in t_slice if float(tr.get("net_pnl", 0.0)) > 0)
+                l_cnt = t_cnt - w_cnt
+                wr = (w_cnt / t_cnt) if t_cnt > 0 else 0.0
+
+                base_summary.update(
+                    {
+                        "gross_final_capital": round(g_cap, 2),
+                        "net_final_capital": round(n_cap, 2),
+                        "gross_profit": round(g_prof, 2),
+                        "gross_return_pct": round(g_ret, 2),
+                        "net_profit": round(n_prof, 2),
+                        "net_return_pct": round(n_ret, 2),
+                        "total_tax_paid": round(c_tax, 2),
+                        "total_broker_and_slippage_fees": round(c_fees, 2),
+                        "total_deductions": round(c_tax + c_fees, 2),
+                        "tax_drag_pct": round(g_ret - n_ret, 2),
+                        "total_trades": t_cnt,
+                        "winning_trades": w_cnt,
+                        "losing_trades": l_cnt,
+                        "win_rate": round(wr, 4),
+                        "win_rate_pct": f"{wr * 100.0:.1f}%",
+                        "max_drawdown_pct": round(max_dd, 2),
+                    }
+                )
+            partial_leaderboard.append(base_summary)
+
+        partial_leaderboard.sort(
+            key=lambda x: (
+                x["net_final_capital"],
+                x["net_return_pct"],
+                x["sharpe_ratio"],
+            ),
+            reverse=True,
+        )
+        for rank_i, item in enumerate(partial_leaderboard, start=1):
+            item["rank"] = rank_i
+
+        best_method_summary = next(
+            (item for item in partial_leaderboard if item["model_key"] != "buy_and_hold"),
+            partial_leaderboard[0] if partial_leaderboard else {},
+        )
+        bh_summary = next(
+            (item for item in partial_leaderboard if item["model_key"] == "buy_and_hold"),
+            best_method_summary,
+        )
+        primary_key = (
+            best_method_summary.get("model_key", "buy_and_hold")
+            if len(target_keys) > 1
+            else (target_keys[0] if target_keys[0] in details_by_method else best_method_summary.get("model_key", "buy_and_hold"))
+        )
+
+        return {
+            "status": "running",
+            "is_partial": True,
+            "horizon": eff_h,
+            "simulation_mode": simulation_mode,
+            "allocation_mode": allocation_mode,
+            "max_allocation_pct": eff_max_alloc,
+            "ranking_horizon": eff_rank_h,
+            "round_whole_shares": bool(round_whole_shares),
+            "filter_unprofitable_after_fees": bool(filter_unprofitable_after_fees),
+            "top_k": int(top_k),
+            "initial_capital": round(float(initial_capital), 2),
+            "sim_start_date": pd.Timestamp(sim_first_dt).strftime("%Y-%m-%d"),
+            "sim_end_date": current_dt_str,
+            "trading_sessions": completed_days,
+            "total_trading_sessions": total_days,
+            "rebalance_steps": rebalance_steps,
+            "stocks_evaluated": stocks_evaluated,
+            "entry_rules": {
+                "min_predicted_return_pct": float(min_predicted_return_pct),
+                "min_predicted_category": int(min_predicted_category),
+                "max_allocation_pct": eff_max_alloc,
+                "ranking_horizon": eff_rank_h,
+                "round_whole_shares": bool(round_whole_shares),
+                "filter_unprofitable_after_fees": bool(filter_unprofitable_after_fees),
+                "stop_loss_pct": float(stop_loss_pct) if stop_loss_pct else None,
+                "take_profit_pct": float(take_profit_pct) if take_profit_pct else None,
+            },
+            "deductions_config": ded_cfg.to_dict(),
+            "thresholds": eff_t,
+            "categories": {str(k): v for k, v in describe_all_categories(eff_t).items()},
+            "primary_model_key": primary_key,
+            "best_method": best_method_summary,
+            "benchmark_summary": bh_summary,
+            "leaderboard": partial_leaderboard,
+            "equity_curves_by_method": partial_curves,
+            "per_ticker_by_method": partial_tickers,
+            "trades_by_method": partial_trades,
+        }
+
     def run_simulation_from_dataframe(
         self,
         raw_df: pd.DataFrame,
@@ -495,7 +859,11 @@ class MarketSimulator:
         initial_capital: float = 10000.0,
         deduction_cfg: Optional[DeductionConfig] = None,
         simulation_mode: str = "portfolio",
-        allocation_mode: str = "equal",
+        allocation_mode: str = "weighted",
+        max_allocation_pct: float = 25.0,
+        ranking_horizon: str = "combined_1d_2d",
+        round_whole_shares: bool = True,
+        filter_unprofitable_after_fees: bool = True,
         top_k: int = 5,
         simulation_days: int = 90,
         sim_start_date: Optional[str] = None,
@@ -505,15 +873,26 @@ class MarketSimulator:
         stop_loss_pct: Optional[float] = None,
         take_profit_pct: Optional[float] = None,
         thresholds: Optional[Sequence[float]] = None,
-        progress_callback: Optional[Callable[[int, str], None]] = None,
+        progress_callback: Optional[Callable[..., None]] = None,
+        step_delay_sec: float = 0.0,
     ) -> Dict[str, Any]:
-        """Run single-method or all-29-methods trading & tax simulation on `raw_df`."""
+        """Run single-method or all-29-methods trading & tax simulation on `raw_df`,
+        generating a point on `equity_curve` for EVERY simulated day and streaming live day-by-day
+        chart and table updates via `progress_callback`.
+        """
         eff_h = int(max(1, horizon))
         eff_t = normalize_thresholds(thresholds or self.settings.thresholds)
         ded_cfg = deduction_cfg or DeductionConfig()
+        eff_rank_h = str(ranking_horizon or "combined_1d_2d").lower().strip()
+        if eff_rank_h not in ("combined_1d_2d", "2d", "1d"):
+            eff_rank_h = "combined_1d_2d"
+        eff_max_alloc = float(np.clip(float(max_allocation_pct if max_allocation_pct is not None else 25.0), 5.0, 100.0))
 
-        if progress_callback is not None:
-            progress_callback(8, f"Engineering features & targets (horizon={eff_h}d) across {raw_df['stock_id'].nunique() if not raw_df.empty else 0} stock(s)...")
+        _invoke_progress_cb(
+            progress_callback,
+            6,
+            f"Engineering features & targets (horizon={eff_h}d) across {raw_df['stock_id'].nunique() if not raw_df.empty else 0} stock(s)...",
+        )
 
         engineered_df, feature_cols = engineer_simulation_features(raw_df, horizon=eff_h, thresholds=eff_t)
         if engineered_df.empty:
@@ -549,7 +928,7 @@ class MarketSimulator:
                 (engineered_df["datetime"] >= sim_first_dt) & (engineered_df["datetime"] <= sim_last_dt)
             ].reset_index(drop=True)
 
-        # Step through simulation dates every `eff_h` sessions so trades do not overlap on the same capital
+        # Step through simulation dates every `eff_h` sessions for trade entry/exit while keeping all `sim_dates` on the daily chart
         rebalance_dates = sim_dates[::eff_h]
         if not rebalance_dates:
             rebalance_dates = [sim_dates[0]]
@@ -563,13 +942,19 @@ class MarketSimulator:
                 target_keys = ["xgboost"]
 
         persisted_map = self.discover_persisted_models(horizon=eff_h)
+        persisted_map_1d = self.discover_persisted_models(horizon=1) if eff_rank_h in ("combined_1d_2d", "1d") else {}
+        stocks_evaluated_cnt = int(sim_df["stock_id"].nunique())
 
         # 1. Always simulate Buy & Hold Benchmark with the exact same tax & broker fee rules
-        if progress_callback is not None:
-            progress_callback(14, "Simulating Buy & Hold Benchmark with configured tax & broker fee rules...")
+        _invoke_progress_cb(
+            progress_callback,
+            10,
+            f"Simulating Buy & Hold Benchmark across {len(sim_dates)} trading days...",
+        )
 
         bh_df = sim_df.copy()
         bh_df["predicted_return"] = 0.01
+        bh_df["ranking_score"] = 0.01
         bh_df["predicted_category"] = len(eff_t) + 1
         bh_result = self._simulate_single_method(
             model_key="buy_and_hold",
@@ -580,6 +965,10 @@ class MarketSimulator:
             deduction_cfg=ded_cfg,
             simulation_mode=simulation_mode,
             allocation_mode="equal",
+            max_allocation_pct=100.0,
+            ranking_horizon=eff_rank_h,
+            round_whole_shares=False,
+            filter_unprofitable_after_fees=False,
             top_k=top_k,
             min_predicted_return_pct=-100.0,
             min_predicted_category=1,
@@ -588,6 +977,11 @@ class MarketSimulator:
             is_buy_and_hold=True,
             thresholds=eff_t,
         )
+        bh_result["equity_curve"] = self._expand_curve_to_all_dates(
+            bh_result["equity_curve"], sim_dates, initial_capital
+        )
+        for pt in bh_result["equity_curve"]:
+            pt["benchmark_equity"] = pt["net_equity"]
         bh_curve_lookup = {pt["date"]: pt["net_equity"] for pt in bh_result["equity_curve"]}
 
         leaderboard: List[Dict[str, Any]] = []
@@ -595,14 +989,21 @@ class MarketSimulator:
             "buy_and_hold": bh_result,
         }
 
+        # Weight model fitting progress by true model computational complexity so progress is linear with wall-clock time
+        model_weights = [float(MODEL_COST_WEIGHTS.get(mk, 2.0)) for mk in target_keys]
+        total_weight = max(1e-6, sum(model_weights))
+        cum_weight = 0.0
         total_models = len(target_keys)
+        model_phase_end_pct = 52 if total_models > 1 else 22
+
         for idx, m_key in enumerate(target_keys, start=1):
-            pct = min(94, 16 + int((idx / max(1, total_models)) * 76))
-            if progress_callback is not None:
-                progress_callback(
-                    pct,
-                    f"[{idx}/{total_models}] Simulating '{MODEL_DISPLAY_NAMES.get(m_key, m_key)}' (Tax={ded_cfg.tax_rate_pct}%, Fee={ded_cfg.commission_pct}%)...",
-                )
+            w_cur = model_weights[idx - 1]
+            pct_start = 12 + int((cum_weight / total_weight) * (model_phase_end_pct - 12))
+            _invoke_progress_cb(
+                progress_callback,
+                pct_start,
+                f"[Model {idx}/{total_models}] Fitting & predicting '{MODEL_DISPLAY_NAMES.get(m_key, m_key)}' across {len(sim_dates)} days...",
+            )
             try:
                 pred_rets, pred_cats = self._predict_for_simulation_frame(
                     model_key=m_key,
@@ -616,6 +1017,25 @@ class MarketSimulator:
                 m_sim_df = sim_df.copy()
                 m_sim_df["predicted_return"] = pred_rets
                 m_sim_df["predicted_category"] = pred_cats
+                m_sim_df["ranking_score"] = pred_rets
+
+                if eff_rank_h == "combined_1d_2d" and eff_h != 1 and "target_1d" in train_df.columns:
+                    try:
+                        # Use smaller recent slice for 1d auxiliary confirmation signal so multi-model runs don't stall
+                        aux_train_df = train_df.tail(6000) if len(train_df) > 6000 else train_df
+                        pred_1d_rets, _ = self._predict_for_simulation_frame(
+                            model_key=m_key,
+                            train_df=aux_train_df,
+                            sim_df=sim_df,
+                            feature_cols=feature_cols,
+                            horizon=1,
+                            thresholds=eff_t,
+                            persisted_map=persisted_map_1d,
+                        )
+                        m_sim_df["predicted_return_1d"] = pred_1d_rets
+                        m_sim_df["ranking_score"] = 0.40 * pred_1d_rets + 0.60 * pred_rets
+                    except Exception:
+                        pass
 
                 m_res = self._simulate_single_method(
                     model_key=m_key,
@@ -626,6 +1046,10 @@ class MarketSimulator:
                     deduction_cfg=ded_cfg,
                     simulation_mode=simulation_mode,
                     allocation_mode=allocation_mode,
+                    max_allocation_pct=eff_max_alloc,
+                    ranking_horizon=eff_rank_h,
+                    round_whole_shares=round_whole_shares,
+                    filter_unprofitable_after_fees=filter_unprofitable_after_fees,
                     top_k=top_k,
                     min_predicted_return_pct=min_predicted_return_pct,
                     min_predicted_category=min_predicted_category,
@@ -634,7 +1058,9 @@ class MarketSimulator:
                     is_buy_and_hold=False,
                     thresholds=eff_t,
                 )
-                # Attach benchmark_equity to each point on the method's equity curve
+                m_res["equity_curve"] = self._expand_curve_to_all_dates(
+                    m_res["equity_curve"], sim_dates, initial_capital
+                )
                 last_bh = initial_capital
                 for pt in m_res["equity_curve"]:
                     if pt["date"] in bh_curve_lookup:
@@ -646,10 +1072,57 @@ class MarketSimulator:
             except Exception as exc:
                 logger.warning("Skipping simulation for method '%s': %s", m_key, exc)
 
+            cum_weight += w_cur
+
         # Add Buy & Hold Benchmark to leaderboard and sort by Net Final Capital DESC
-        for pt in bh_result["equity_curve"]:
-            pt["benchmark_equity"] = pt["net_equity"]
         leaderboard.append(bh_result["summary"])
+
+        # 2. Stream chronological day-by-day progression (Day 1 .. Day N) so the Frontend chart & tables draw live day by day!
+        total_sim_days = len(sim_dates)
+        if progress_callback is not None and total_sim_days > 0:
+            for day_idx, sim_dt in enumerate(sim_dates, start=1):
+                dt_str = pd.Timestamp(sim_dt).strftime("%Y-%m-%d")
+                pct_day = min(
+                    99,
+                    model_phase_end_pct
+                    + int((day_idx / max(1, total_sim_days)) * (99 - model_phase_end_pct)),
+                )
+                partial_snap = self._build_partial_simulation_snapshot(
+                    details_by_method=details_by_method,
+                    target_keys=target_keys,
+                    cutoff_date_str=dt_str,
+                    eff_h=eff_h,
+                    simulation_mode=simulation_mode,
+                    allocation_mode=allocation_mode,
+                    eff_max_alloc=eff_max_alloc,
+                    eff_rank_h=eff_rank_h,
+                    round_whole_shares=round_whole_shares,
+                    filter_unprofitable_after_fees=filter_unprofitable_after_fees,
+                    top_k=top_k,
+                    initial_capital=initial_capital,
+                    sim_first_dt=sim_first_dt,
+                    current_dt_str=dt_str,
+                    completed_days=day_idx,
+                    total_days=total_sim_days,
+                    rebalance_steps=len(rebalance_dates),
+                    stocks_evaluated=stocks_evaluated_cnt,
+                    min_predicted_return_pct=min_predicted_return_pct,
+                    min_predicted_category=min_predicted_category,
+                    stop_loss_pct=stop_loss_pct,
+                    take_profit_pct=take_profit_pct,
+                    ded_cfg=ded_cfg,
+                    eff_t=eff_t,
+                )
+                top_m = partial_snap.get("best_method") or {}
+                top_label = f"{top_m.get('model_name', '—')}: {top_m.get('net_final_capital', initial_capital):,.2f} ({top_m.get('net_return_pct', 0.0):+.2f}%)"
+                _invoke_progress_cb(
+                    progress_callback,
+                    pct_day,
+                    f"[Day {day_idx}/{total_sim_days}] Simulated {dt_str} — Leader: {top_label}",
+                    partial_snap,
+                )
+                if step_delay_sec > 0.0 and day_idx < total_sim_days:
+                    time.sleep(step_delay_sec)
 
         leaderboard.sort(
             key=lambda x: (
@@ -679,16 +1152,24 @@ class MarketSimulator:
             "horizon": eff_h,
             "simulation_mode": simulation_mode,
             "allocation_mode": allocation_mode,
+            "max_allocation_pct": eff_max_alloc,
+            "ranking_horizon": eff_rank_h,
+            "round_whole_shares": bool(round_whole_shares),
+            "filter_unprofitable_after_fees": bool(filter_unprofitable_after_fees),
             "top_k": int(top_k),
             "initial_capital": round(float(initial_capital), 2),
             "sim_start_date": pd.Timestamp(sim_first_dt).strftime("%Y-%m-%d"),
             "sim_end_date": pd.Timestamp(sim_last_dt).strftime("%Y-%m-%d"),
             "trading_sessions": len(sim_dates),
             "rebalance_steps": len(rebalance_dates),
-            "stocks_evaluated": int(sim_df["stock_id"].nunique()),
+            "stocks_evaluated": stocks_evaluated_cnt,
             "entry_rules": {
                 "min_predicted_return_pct": float(min_predicted_return_pct),
                 "min_predicted_category": int(min_predicted_category),
+                "max_allocation_pct": eff_max_alloc,
+                "ranking_horizon": eff_rank_h,
+                "round_whole_shares": bool(round_whole_shares),
+                "filter_unprofitable_after_fees": bool(filter_unprofitable_after_fees),
                 "stop_loss_pct": float(stop_loss_pct) if stop_loss_pct else None,
                 "take_profit_pct": float(take_profit_pct) if take_profit_pct else None,
             },
@@ -713,7 +1194,11 @@ class MarketSimulator:
         initial_capital: float = 10000.0,
         deduction_cfg: Optional[DeductionConfig] = None,
         simulation_mode: str = "portfolio",
-        allocation_mode: str = "equal",
+        allocation_mode: str = "weighted",
+        max_allocation_pct: float = 25.0,
+        ranking_horizon: str = "combined_1d_2d",
+        round_whole_shares: bool = True,
+        filter_unprofitable_after_fees: bool = True,
         top_k: int = 5,
         simulation_days: int = 90,
         sim_start_date: Optional[str] = None,
@@ -724,16 +1209,17 @@ class MarketSimulator:
         take_profit_pct: Optional[float] = None,
         thresholds: Optional[Sequence[float]] = None,
         loader: Optional[SimulationDataLoader] = None,
-        progress_callback: Optional[Callable[[int, str], None]] = None,
+        progress_callback: Optional[Callable[..., None]] = None,
+        step_delay_sec: float = 0.0,
     ) -> Dict[str, Any]:
         own_loader = loader is None
         data_loader = loader or SimulationDataLoader(settings=self.settings)
         try:
-            if progress_callback is not None:
-                progress_callback(
-                    4,
-                    f"Loading historical prices & indicators from PostgreSQL for {'ALL valid stocks' if not stock_ids else f'stock_ids={stock_ids}'}...",
-                )
+            _invoke_progress_cb(
+                progress_callback,
+                3,
+                f"Loading historical prices & indicators from PostgreSQL for {'ALL valid stocks' if not stock_ids else f'stock_ids={stock_ids}'}...",
+            )
             raw_df = data_loader.load_simulation_history(
                 stock_ids=stock_ids,
                 max_stocks=max_stocks,
@@ -750,6 +1236,10 @@ class MarketSimulator:
                 deduction_cfg=deduction_cfg,
                 simulation_mode=simulation_mode,
                 allocation_mode=allocation_mode,
+                max_allocation_pct=max_allocation_pct,
+                ranking_horizon=ranking_horizon,
+                round_whole_shares=round_whole_shares,
+                filter_unprofitable_after_fees=filter_unprofitable_after_fees,
                 top_k=top_k,
                 simulation_days=simulation_days,
                 sim_start_date=sim_start_date,
@@ -760,6 +1250,7 @@ class MarketSimulator:
                 take_profit_pct=take_profit_pct,
                 thresholds=thresholds,
                 progress_callback=progress_callback,
+                step_delay_sec=step_delay_sec,
             )
         finally:
             if own_loader:

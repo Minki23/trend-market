@@ -21,7 +21,7 @@ public class SimulationController {
     @PostMapping("/run")
     public ResponseEntity<Map<String, Object>> runSimulation(
             @RequestBody SimulationRequestDTO request,
-            @RequestParam(defaultValue = "240") long timeoutSeconds
+            @RequestParam(defaultValue = "0") long timeoutSeconds
     ) {
         return ResponseEntity.ok(simulationService.runSimulation(request, timeoutSeconds));
     }
@@ -29,7 +29,7 @@ public class SimulationController {
     @PostMapping("/compare")
     public ResponseEntity<Map<String, Object>> compareAllMethodsSimulation(
             @RequestBody SimulationRequestDTO request,
-            @RequestParam(defaultValue = "240") long timeoutSeconds
+            @RequestParam(defaultValue = "0") long timeoutSeconds
     ) {
         return ResponseEntity.ok(simulationService.compareAllMethodsSimulation(request, timeoutSeconds));
     }

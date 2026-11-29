@@ -45,6 +45,7 @@ class Application:
             sender,
             settings.max_workers,
             settings.rate_limit_wait_seconds,
+            state_store=state_store,
         )
         self.subscriber = YfinanceSubscriber(
             settings.mqtt_host,

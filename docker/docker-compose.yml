@@ -86,6 +86,7 @@ services:
       RATE_LIMIT_WAIT_SECONDS: ${RATE_LIMIT_WAIT_SECONDS}
     volumes:
       - ../services/YfinanceService/data/excluded_tickers.txt:/app/data/excluded_tickers.txt
+      - ../services/YfinanceService/data/ticker_state.csv:/app/data/ticker_state.csv
     networks:
       - stock-network
   indicator-service:

@@ -32,6 +32,39 @@ from src.training.evaluation import compute_metrics
 from src.training.validation import extract_pipeline_predictions
 
 
+MODEL_COST_WEIGHTS: Dict[str, float] = {
+    "dummy": 0.4,
+    "momentum_baseline": 0.5,
+    "mean_reversion_baseline": 0.5,
+    "linear_regression": 0.8,
+    "ridge": 0.8,
+    "lasso": 1.0,
+    "elastic_net": 1.0,
+    "bayesian_ridge": 1.0,
+    "huber": 1.4,
+    "sgd_regressor": 1.0,
+    "random_forest": 3.0,
+    "extra_trees": 2.8,
+    "hist_gradient_boosting": 2.5,
+    "xgboost": 2.8,
+    "lightgbm": 2.2,
+    "catboost": 4.2,
+    "mlp_regressor": 3.5,
+    "voting_regressor": 5.5,
+    "dummy_classifier": 0.4,
+    "logistic_regression": 1.5,
+    "sgd_classifier": 1.4,
+    "random_forest_clf": 3.2,
+    "extra_trees_clf": 3.0,
+    "hist_gradient_boosting_clf": 3.5,
+    "xgboost_clf": 4.5,
+    "lightgbm_clf": 3.8,
+    "catboost_clf": 5.5,
+    "mlp_classifier": 4.0,
+    "voting_classifier": 7.5,
+}
+
+
 class StockPredictor:
     """Loads a persisted model pipeline and metadata to perform single-stock, multi-stock,
     multi-horizon (e.g. 1d & 2d), category classification (1..K), and ranked predictions.
@@ -389,6 +422,10 @@ class MultiModelComparator:
         if len(df_with_target) < 10:
             raise ValueError(f"Insufficient history rows ({len(df_with_target)}) to fit {model_key} on the fly.")
 
+        max_rows = 12000 if model_key not in ("voting_classifier", "catboost_clf", "xgboost_clf", "voting_regressor", "catboost") else 8000
+        if len(df_with_target) > max_rows:
+            df_with_target = df_with_target.tail(max_rows).reset_index(drop=True)
+
         split_idx = max(5, int(len(df_with_target) * 0.8))
         train_part = df_with_target.iloc[:split_idx]
         val_part = df_with_target.iloc[split_idx:]
@@ -526,20 +563,25 @@ class MultiModelComparator:
 
         total_steps = max(1, len(eff_horizons) * len(target_keys))
         done_steps = 0
+        per_model_weights = [float(MODEL_COST_WEIGHTS.get(mk, 2.0)) for mk in target_keys]
+        total_cost_weight = max(1e-6, float(len(eff_horizons)) * sum(per_model_weights))
+        cum_cost_weight = 0.0
 
         for h in eff_horizons:
             persisted_map = self.discover_persisted_models(horizon=h)
             h_leaderboard: List[Dict[str, Any]] = []
 
-            for m_key in target_keys:
+            for m_idx, m_key in enumerate(target_keys):
                 done_steps += 1
-                pct = min(94, 12 + int((done_steps / total_steps) * 80))
+                w_cur = 0.3 if m_key in persisted_map else per_model_weights[m_idx]
+                pct = min(86, 12 + int((cum_cost_weight / total_cost_weight) * 74))
                 if progress_callback is not None:
                     mode_tag = "persisted" if m_key in persisted_map else "on-the-fly"
                     progress_callback(
                         pct,
                         f"[{done_steps}/{total_steps}] Running method '{MODEL_DISPLAY_NAMES.get(m_key, m_key)}' ({mode_tag}) for horizon {h}d...",
                     )
+                cum_cost_weight += w_cur
                 try:
                     if m_key in persisted_map:
                         predictor = StockPredictor(
@@ -644,9 +686,36 @@ class MultiModelComparator:
                     lb_entry["rank"] = idx_rank
             leaderboard_by_horizon[f"{h}d"] = h_leaderboard
 
+        # Pre-group predictions by (horizon, stock_id) ONCE outside the stock loop so assembling hundreds of stocks is instantaneous
+        if progress_callback is not None:
+            progress_callback(88, f"Assembling multi-model consensus & rankings across {len(latest_df)} stock(s)...")
+
+        grouped_preds_by_horizon: Dict[int, Dict[int, List[Dict[str, Any]]]] = {}
+        lb_lookup_by_horizon: Dict[int, Dict[str, Dict[str, Any]]] = {}
+        for h in eff_horizons:
+            lb_lookup_by_horizon[h] = {item["model_key"]: item for item in leaderboard_by_horizon.get(f"{h}d", [])}
+            h_frames = per_horizon_preds.get(h, [])
+            if not h_frames:
+                grouped_preds_by_horizon[h] = {}
+                continue
+            combined_h = pd.concat(h_frames, ignore_index=True)
+            by_sid: Dict[int, List[Dict[str, Any]]] = {}
+            for rec in combined_h.to_dict(orient="records"):
+                by_sid.setdefault(int(rec["stock_id"]), []).append(rec)
+            grouped_preds_by_horizon[h] = by_sid
+
         # Assemble per-stock side-by-side comparison and consensus across all methods for each horizon
         stocks_payload: List[Dict[str, Any]] = []
-        for _, s_row in latest_df.iterrows():
+        latest_records = latest_df.to_dict(orient="records")
+        total_stocks_cnt = max(1, len(latest_records))
+
+        for s_idx, s_row in enumerate(latest_records, start=1):
+            if progress_callback is not None and (s_idx == 1 or s_idx == total_stocks_cnt or s_idx % max(1, total_stocks_cnt // 5) == 0):
+                pct_asm = min(98, 88 + int((s_idx / total_stocks_cnt) * 10))
+                progress_callback(
+                    pct_asm,
+                    f"Computing multi-model consensus & price forecasts ({s_idx}/{total_stocks_cnt} stocks)...",
+                )
             sid = int(s_row["stock_id"])
             ticker_val = str(s_row["ticker"]) if "ticker" in s_row and pd.notna(s_row["ticker"]) else f"ID#{sid}"
             name_val = str(s_row["name"]) if "name" in s_row and pd.notna(s_row["name"]) else ticker_val
@@ -655,11 +724,9 @@ class MultiModelComparator:
             horizons_summary: Dict[str, Any] = {}
 
             for h in eff_horizons:
-                h_frames = per_horizon_preds.get(h, [])
-                if not h_frames:
+                s_preds_list = grouped_preds_by_horizon.get(h, {}).get(sid, [])
+                if not s_preds_list:
                     continue
-                combined_h = pd.concat(h_frames, ignore_index=True)
-                s_preds = combined_h[combined_h["stock_id"] == sid]
 
                 method_items: List[Dict[str, Any]] = []
                 reg_returns: List[float] = []
@@ -667,9 +734,9 @@ class MultiModelComparator:
                 all_cats: List[int] = []
                 all_dirs: List[str] = []
 
-                lb_lookup = {item["model_key"]: item for item in leaderboard_by_horizon.get(f"{h}d", [])}
+                lb_lookup = lb_lookup_by_horizon.get(h, {})
 
-                for _, m_row in s_preds.iterrows():
+                for m_row in s_preds_list:
                     mk = str(m_row["model_key"])
                     mtype = str(m_row["model_type"])
                     pret = float(m_row["predicted_return"])
@@ -751,6 +818,16 @@ class MultiModelComparator:
                     "predictions_by_method": method_items,
                 }
 
+            vol_20d_val = (
+                round(float(s_row["volatility_20d"]), 6)
+                if "volatility_20d" in s_row and pd.notna(s_row["volatility_20d"])
+                else 0.02
+            )
+            atr_val = (
+                round(float(s_row["atr"]), 4)
+                if "atr" in s_row and pd.notna(s_row["atr"])
+                else None
+            )
             stocks_payload.append(
                 {
                     "stock_id": sid,
@@ -758,6 +835,8 @@ class MultiModelComparator:
                     "name": name_val,
                     "close": close_val,
                     "datetime": dt_str,
+                    "volatility_20d": vol_20d_val,
+                    "atr": atr_val,
                     "horizons": horizons_summary,
                 }
             )
@@ -817,7 +896,7 @@ class MultiModelComparator:
                 with data_loader.db.connection() as conn:
                     meta_rows = conn.execute(
                         sql_text(
-                            "SELECT stock_id, ticker, COALESCE(name, ticker) AS name FROM stocks WHERE stock_id = ANY(:sids)"
+                            "SELECT stock_id, ticker, COALESCE(short_name, long_name, ticker) AS name FROM stocks WHERE stock_id = ANY(:sids)"
                         ),
                         {"sids": unique_sids},
                     ).fetchall()
@@ -841,7 +920,7 @@ class MultiModelComparator:
             try:
                 for st in res.get("stocks", []):
                     sid_int = int(st["stock_id"])
-                    if "ticker" in locals() and "ticker_map" in locals():
+                    if "ticker_map" in locals():
                         st["ticker"] = ticker_map.get(sid_int, st.get("ticker", f"ID#{sid_int}"))
                         st["name"] = name_map.get(sid_int, st.get("name", st["ticker"]))
             except Exception:

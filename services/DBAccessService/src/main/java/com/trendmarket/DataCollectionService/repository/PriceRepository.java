@@ -20,4 +20,7 @@ public interface PriceRepository extends JpaRepository<StockPrice, Long> {
 
     @Query("select distinct p.stock.ticker from StockPrice p order by p.stock.ticker")
     List<String> findDistinctTickers();
+
+    @Query("select p.stock.ticker, max(p.dateTime) from StockPrice p group by p.stock.ticker")
+    List<Object[]> findLatestDateTimePerTicker();
 }

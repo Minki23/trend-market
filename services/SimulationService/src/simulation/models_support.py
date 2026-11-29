@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from typing import Dict, Generator, List, Optional, Sequence
+from typing import Any, Dict, Generator, List, Optional, Sequence
 import warnings
 
 import numpy as np
@@ -507,11 +507,14 @@ def engineer_simulation_features(
             lag_frames[f"{col}_lag_{k}"] = shifted[col]
     work = pd.concat([work, pd.DataFrame(lag_frames, index=work.index)], axis=1)
 
-    # Forward target return and exit price for simulation
+    # Forward target return and exit price for simulation (plus 1d and 2d targets for multi-horizon ranking)
     h = int(max(1, horizon))
-    future_close = work.groupby("stock_id", sort=False)["close"].shift(-h)
+    g_close_fwd = work.groupby("stock_id", sort=False)["close"]
+    for h_cand in sorted({1, 2, h}):
+        fc = g_close_fwd.shift(-h_cand)
+        work[f"target_{h_cand}d"] = np.where(work["close"] > 0, (fc / work["close"]) - 1.0, np.nan)
+    future_close = g_close_fwd.shift(-h)
     future_dt = work.groupby("stock_id", sort=False)["datetime"].shift(-h)
-    work[f"target_{h}d"] = np.where(work["close"] > 0, (future_close / work["close"]) - 1.0, np.nan)
     work["future_exit_close"] = future_close
     work["future_exit_datetime"] = future_dt
 

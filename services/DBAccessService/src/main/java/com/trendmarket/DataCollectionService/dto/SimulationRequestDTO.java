@@ -51,6 +51,18 @@ public class SimulationRequestDTO {
     @JsonProperty("allocation_mode")
     private String allocationMode;
 
+    @JsonProperty("max_allocation_pct")
+    private Double maxAllocationPct;
+
+    @JsonProperty("ranking_horizon")
+    private String rankingHorizon;
+
+    @JsonProperty("round_whole_shares")
+    private Boolean roundWholeShares;
+
+    @JsonProperty("filter_unprofitable_after_fees")
+    private Boolean filterUnprofitableAfterFees;
+
     @JsonProperty("top_k")
     private Integer topK;
 

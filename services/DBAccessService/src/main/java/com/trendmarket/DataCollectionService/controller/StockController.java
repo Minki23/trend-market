@@ -60,6 +60,11 @@ public class StockController {
         return priceService.getTickersWithPrices();
     }
 
+    @GetMapping("/prices/latest-dates")
+    public Map<String, String> getLatestPriceDatesPerTicker() {
+        return priceService.getLatestPriceDatesPerTicker();
+    }
+
     @DeleteMapping
     public void removeAllStocks(){
         stockService.clearStocksTable();

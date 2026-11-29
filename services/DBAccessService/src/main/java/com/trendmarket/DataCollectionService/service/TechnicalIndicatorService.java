@@ -30,6 +30,8 @@ public class TechnicalIndicatorService {
     private final TechnicalIndicatorRepository indicatorRepository;
     private final ConcurrentHashMap<String, CompletableFuture<Integer>> pendingBatches =
             new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, LocalDateTime> batchCutoffDates =
+            new ConcurrentHashMap<>();
 
     public TechnicalIndicatorService(
             ObjectMapper objectMapper,
@@ -42,10 +44,19 @@ public class TechnicalIndicatorService {
     }
 
     public CompletableFuture<Integer> registerBatch(String ticker) {
+        return registerBatch(ticker, null);
+    }
+
+    public CompletableFuture<Integer> registerBatch(String ticker, LocalDateTime persistAfterDatetime) {
         CompletableFuture<Integer> future = new CompletableFuture<>();
         CompletableFuture<Integer> previous = pendingBatches.putIfAbsent(ticker, future);
         if (previous != null) {
             throw new IllegalStateException("Indicator batch already pending for ticker: " + ticker);
+        }
+        if (persistAfterDatetime != null) {
+            batchCutoffDates.put(ticker, persistAfterDatetime);
+        } else {
+            batchCutoffDates.remove(ticker);
         }
         return future;
     }
@@ -56,6 +67,7 @@ public class TechnicalIndicatorService {
             return future.get(30, TimeUnit.MINUTES);
         } catch (TimeoutException exception) {
             pendingBatches.remove(ticker, future);
+            batchCutoffDates.remove(ticker);
             throw exception;
         } catch (java.util.concurrent.ExecutionException exception) {
             throw new IllegalStateException("Indicator batch failed for ticker: " + ticker,
@@ -65,6 +77,7 @@ public class TechnicalIndicatorService {
 
     public void cancelBatch(String ticker, CompletableFuture<Integer> future) {
         pendingBatches.remove(ticker, future);
+        batchCutoffDates.remove(ticker);
         future.cancel(false);
     }
 
@@ -99,14 +112,22 @@ public class TechnicalIndicatorService {
             Stock stock = stockRepository.findByTicker(results.get(0).getTicker())
                     .orElseThrow(() -> new IllegalArgumentException(
                             "Stock not found for indicator result: " + results.get(0).getTicker()));
+            LocalDateTime cutoffDatetime = batchCutoffDates.remove(ticker);
+            java.util.List<IndicatorResultDTO> toPersist = cutoffDatetime == null
+                    ? results
+                    : results.stream()
+                            .filter(r -> r.getDatetime() != null && r.getDatetime().isAfter(cutoffDatetime))
+                            .toList();
             logger.info(
-                    "Persisting indicator batch: ticker={}, rows={}, firstDatetime={}, lastDatetime={}",
+                    "Persisting indicator batch: ticker={}, totalRows={}, newRowsToPersist={}, cutoffDatetime={}, firstDatetime={}, lastDatetime={}",
                     stock.getTicker(),
                     results.size(),
+                    toPersist.size(),
+                    cutoffDatetime,
                     results.get(0).getDatetime(),
                     results.get(results.size() - 1).getDatetime()
             );
-            for (IndicatorResultDTO result : results) {
+            for (IndicatorResultDTO result : toPersist) {
                 TechnicalIndicator indicator = indicatorRepository
                         .findByStockAndDatetime(stock, result.getDatetime())
                         .orElseGet(TechnicalIndicator::new);
@@ -129,9 +150,9 @@ public class TechnicalIndicatorService {
                 indicatorRepository.save(indicator);
             }
             logger.info(
-                    "Indicator batch processed: ticker={}, records={}, persistenceMs={}",
+                    "Indicator batch processed: ticker={}, recordsPersisted={}, persistenceMs={}",
                     results.get(0).getTicker(),
-                    results.size(),
+                    toPersist.size(),
                     elapsedMillis(startedAt)
             );
             logger.info(
@@ -142,7 +163,7 @@ public class TechnicalIndicatorService {
             );
             CompletableFuture<Integer> future = pendingBatches.remove(ticker);
             if (future != null) {
-                future.complete(results.size());
+                future.complete(toPersist.size());
             }
         } catch (Exception exception) {
             logger.error(
@@ -153,6 +174,7 @@ public class TechnicalIndicatorService {
                     exception.getMessage()
             );
             if (ticker != null) {
+                batchCutoffDates.remove(ticker);
                 CompletableFuture<Integer> future = pendingBatches.remove(ticker);
                 if (future != null) {
                     future.completeExceptionally(exception);
