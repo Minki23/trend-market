@@ -42,13 +42,40 @@ interface LogEntry {
   message: string;
 }
 
-type ActivePage = "predict" | "train" | "data" | "logs";
+type ActivePage = "daily" | "predict" | "train" | "simulate" | "data" | "logs";
 
 const API_BASE = "/api/backend";
 
 export default function HomePage() {
   // Top-level Navigation Menu State (no page scrolling)
-  const [activePage, setActivePage] = useState<ActivePage>("predict");
+  const [activePage, setActivePage] = useState<ActivePage>("daily");
+
+  // Daily Routine (Steps 1 -> 4) State
+  const [dailyPullPrices, setDailyPullPrices] = useState<boolean>(true);
+  const [dailyPullAllStocks, setDailyPullAllStocks] = useState<boolean>(false);
+  const [dailyCalcIndicators, setDailyCalcIndicators] = useState<boolean>(true);
+  const [dailyBudget, setDailyBudget] = useState<string>("10000");
+  const [dailyTopK, setDailyTopK] = useState<string>("5");
+  const [dailyMaxAllocPct, setDailyMaxAllocPct] = useState<string>("25");
+  const [dailyAllocMode, setDailyAllocMode] = useState<
+    "weighted" | "equal" | "inverse_volatility"
+  >("weighted");
+  const [dailyRankingHorizon, setDailyRankingHorizon] = useState<
+    "combined_1d_2d" | "2d" | "1d"
+  >("combined_1d_2d");
+  const [dailyModel, setDailyModel] = useState<string>("all");
+  const [dailyMinReturnPct, setDailyMinReturnPct] = useState<string>("0.5");
+  const [dailyMinCategory, setDailyMinCategory] = useState<string>("3");
+  const [dailyPreset, setDailyPreset] = useState<string>("gpw_standard");
+  const [dailyRoundWholeShares, setDailyRoundWholeShares] =
+    useState<boolean>(true);
+  const [dailyFilterUnprofitable, setDailyFilterUnprofitable] =
+    useState<boolean>(true);
+  const [dailyResponse, setDailyResponse] = useState<any>(null);
+  const [dailySubTab, setDailySubTab] = useState<"investments" | "all_predictions">(
+    "investments"
+  );
+  const [dailySearchQuery, setDailySearchQuery] = useState<string>("");
 
   // Predict & Compare Controls
   const [stockIdInput, setStockIdInput] = useState<string>("");
@@ -155,6 +182,55 @@ export default function HomePage() {
   } | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState<string>("");
 
+  // Trading & Tax Simulation Service State
+  const [simTickerInput, setSimTickerInput] = useState<string>("");
+  const [simStockIdInput, setSimStockIdInput] = useState<string>("");
+  const [simMaxStocks, setSimMaxStocks] = useState<string>("");
+  const [simModel, setSimModel] = useState<string>("all");
+  const [simHorizon, setSimHorizon] = useState<number>(2);
+  const [simInitialCapital, setSimInitialCapital] = useState<string>("10000");
+  const [simMode, setSimMode] = useState<"portfolio" | "per_stock">("portfolio");
+  const [simAllocationMode, setSimAllocationMode] = useState<
+    "equal" | "weighted" | "inverse_volatility"
+  >("weighted");
+  const [simMaxAllocationPct, setSimMaxAllocationPct] = useState<string>("25");
+  const [simRankingHorizon, setSimRankingHorizon] = useState<
+    "combined_1d_2d" | "2d" | "1d"
+  >("combined_1d_2d");
+  const [simRoundWholeShares, setSimRoundWholeShares] = useState<boolean>(true);
+  const [simFilterUnprofitable, setSimFilterUnprofitable] =
+    useState<boolean>(true);
+  const [simTopK, setSimTopK] = useState<string>("5");
+  const [simDays, setSimDays] = useState<string>("90");
+  const [simMinReturnPct, setSimMinReturnPct] = useState<string>("0.0");
+  const [simMinCategory, setSimMinCategory] = useState<string>("3");
+  const [simStopLossPct, setSimStopLossPct] = useState<string>("");
+  const [simTakeProfitPct, setSimTakeProfitPct] = useState<string>("");
+
+  const [simPreset, setSimPreset] = useState<string>("gpw_standard");
+  const [simTaxRatePct, setSimTaxRatePct] = useState<string>("19.0");
+  const [simTaxMode, setSimTaxMode] = useState<
+    "loss_offset" | "per_trade" | "end_of_simulation"
+  >("loss_offset");
+  const [simCommissionPct, setSimCommissionPct] = useState<string>("0.19");
+  const [simMinCommission, setSimMinCommission] = useState<string>("3.00");
+  const [simSlippagePct, setSimSlippagePct] = useState<string>("0.05");
+  const [simFxFeePct, setSimFxFeePct] = useState<string>("0.00");
+  const [simFixedFee, setSimFixedFee] = useState<string>("0.00");
+
+  const [simResponse, setSimResponse] = useState<any>(null);
+  const [simSubTab, setSimSubTab] = useState<
+    "leaderboard" | "daily" | "tickers" | "trades"
+  >("daily");
+  const [simActiveMethodKey, setSimActiveMethodKey] = useState<string>("xgboost");
+  const [simSearchQuery, setSimSearchQuery] = useState<string>("");
+  const [simLbSortCol, setSimLbSortCol] = useState<string>("net_final_capital");
+  const [simLbSortAsc, setSimLbSortAsc] = useState<boolean>(false);
+  const [simTickerSortCol, setSimTickerSortCol] = useState<string>("net_pnl");
+  const [simTickerSortAsc, setSimTickerSortAsc] = useState<boolean>(false);
+  const [simTradeSortCol, setSimTradeSortCol] = useState<string>("trade_id");
+  const [simTradeSortAsc, setSimTradeSortAsc] = useState<boolean>(false);
+
   // Progress Bar & Status Strip State
   const [percent, setPercent] = useState<number>(0);
   const [progressState, setProgressState] = useState<
@@ -257,12 +333,13 @@ export default function HomePage() {
 
   const startOperationProgress = (
     actionTitle: string,
-    targetMethods: string | string[],
-    horizons: number[]
+    _targetMethods: string | string[],
+    _horizons: number[]
   ) => {
     stopAllTimers();
     opStartRef.current = performance.now();
-    updateProgress(4, `${actionTitle} — Publishing MQTT message...`, "running");
+    currentPctRef.current = 2;
+    updateProgress(2, `${actionTitle} — Publishing MQTT message...`, "running");
 
     timerRef.current = setInterval(() => {
       if (!opStartRef.current) return;
@@ -272,82 +349,8 @@ export default function HomePage() {
       setElapsedSecStr(`${elapsed}s`);
     }, 100);
 
-    pollRef.current = setInterval(() => pollServerProgressAndLogs(false), 700);
-
-    let simStep = 0;
-    const isCompare =
-      targetMethods === "all" ||
-      (Array.isArray(targetMethods) && targetMethods.length > 1);
-    const methodsToTrace = isCompare
-      ? MODEL_KEYS_LIST
-      : [String(targetMethods)];
-
-    simRef.current = setInterval(
-      () => {
-        simStep++;
-        if (currentPctRef.current >= 93) return;
-
-        if (simStep === 1) {
-          updateProgress(
-            14,
-            "Querying PostgreSQL historical prices & technical indicators...",
-            "running"
-          );
-          addLog(
-            "INFO",
-            "ModelService",
-            `Querying PostgreSQL historical prices & indicators for horizons ${JSON.stringify(
-              horizons
-            )}...`
-          );
-        } else if (simStep === 2) {
-          updateProgress(
-            26,
-            "Engineering return, volatility, technical & lag features...",
-            "running"
-          );
-          addLog(
-            "INFO",
-            "FeatureBuilder",
-            "Computing return windows, rolling volatility, RSI/MACD/Bollinger ratios, and lags (1..20d)..."
-          );
-        } else {
-          const mIdx = simStep - 3;
-          if (mIdx < methodsToTrace.length) {
-            const mKey = methodsToTrace[mIdx];
-            const pct = Math.min(
-              92,
-              28 + Math.round(((mIdx + 1) / methodsToTrace.length) * 64)
-            );
-            updateProgress(
-              pct,
-              `Running [${mIdx + 1}/${
-                methodsToTrace.length
-              }]: <code>${mKey}</code> (${horizons
-                .map((h) => h + "d")
-                .join(", ")})...`,
-              "running"
-            );
-            if (
-              !isCompare ||
-              mIdx % 3 === 0 ||
-              mIdx === methodsToTrace.length - 1
-            ) {
-              addLog(
-                "INFO",
-                "ModelRunner",
-                `[${mIdx + 1}/${
-                  methodsToTrace.length
-                }] Evaluating '${mKey}' for horizons ${horizons
-                  .map((h) => h + "d")
-                  .join(", ")}...`
-              );
-            }
-          }
-        }
-      },
-      isCompare ? 230 : 300
-    );
+    // Poll real backend progress & live partial simulation snapshots every 300ms (no fake 92% timer)
+    pollRef.current = setInterval(() => pollServerProgressAndLogs(false), 300);
   };
 
   const stopOperationProgress = (
@@ -397,8 +400,16 @@ export default function HomePage() {
       }
       if (data.progress && typeof data.progress.percent === "number") {
         const p = data.progress;
-        if (p.status === "running" && p.percent > currentPctRef.current) {
+        if (p.status === "running" && opStartRef.current !== null) {
           updateProgress(p.percent, p.message || "Processing...", "running");
+        }
+        if (p.partial_simulation && typeof p.partial_simulation === "object") {
+          setSimResponse((prev: any) => {
+            if (prev && !prev.is_partial && p.status !== "running") {
+              return prev;
+            }
+            return p.partial_simulation;
+          });
         }
       }
     } catch {
@@ -990,6 +1001,280 @@ export default function HomePage() {
     }
   };
 
+  // ==================== DAILY ROUTINE (STEPS 1 -> 4) FUNCTIONS ====================
+  const runDailyRoutine = async (quickPredictOnly = false) => {
+    setActivePage("daily");
+    const skipPull = quickPredictOnly ? true : !dailyPullPrices;
+    const skipInd = quickPredictOnly ? true : !dailyCalcIndicators;
+    const payload: Record<string, any> = {
+      skip_price_pull: skipPull,
+      pull_all_stocks: dailyPullAllStocks,
+      skip_indicators: skipInd,
+      model: dailyModel,
+      horizons: [1, 2],
+      ranking_horizon: dailyRankingHorizon,
+      budget: parseFloat(dailyBudget) || 10000.0,
+      top_k: parseInt(dailyTopK, 10) || 5,
+      max_allocation_pct: parseFloat(dailyMaxAllocPct) || 25.0,
+      allocation_mode: dailyAllocMode,
+      min_predicted_return_pct: parseFloat(dailyMinReturnPct) || 0.0,
+      min_predicted_category: parseInt(dailyMinCategory, 10) || 1,
+      round_whole_shares: dailyRoundWholeShares,
+      filter_unprofitable_after_fees: dailyFilterUnprofitable,
+      preset: dailyPreset,
+      thresholds: parseThresholds(),
+    };
+    if (maxStocksPredict.trim() && parseInt(maxStocksPredict.trim(), 10) > 0) {
+      payload.max_stocks = parseInt(maxStocksPredict.trim(), 10);
+    }
+
+    const modeDesc = quickPredictOnly
+      ? "Quick Daily Routine (Steps 3→4: Predict 1d/2d & Diversified Allocation)"
+      : `Full Daily Routine (Steps 1→4: Pull Prices=${!skipPull}, Indicators=${!skipInd}, Predict 1d/2d & Allocate)`;
+
+    addLog(
+      "INFO",
+      "DailyRoutine",
+      `POST /daily-routine/run -> ${modeDesc} (budget=${payload.budget}, topK=${payload.top_k}, maxPerStock=${payload.max_allocation_pct}%, mode=${payload.allocation_mode})`
+    );
+    startOperationProgress(modeDesc, dailyModel, [1, 2]);
+
+    try {
+      const resp = await fetch(`${API_BASE}/daily-routine/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      setDailyResponse(data);
+      setLatestResponse(data);
+
+      if (data.status && data.status !== "ok") {
+        addLog(
+          "ERROR",
+          "DailyRoutine",
+          `Daily Routine error: ${data.error || data.message || data.status}`
+        );
+        stopOperationProgress(
+          false,
+          `Daily Routine error: ${data.error || data.message || data.status}`,
+          data.total_elapsed_sec || data.elapsed_sec
+        );
+        return;
+      }
+
+      const plan = data.investment_plan;
+      if (plan) {
+        addLog(
+          "SUCCESS",
+          "InvestmentPlan",
+          `Diversified ${plan.positions_count} stock(s) | Allocated=${plan.total_allocated_capital} (${plan.allocation_utilization_pct}%) | Cash Reserve=${plan.unallocated_cash} | Exp Net Profit=${plan.expected_portfolio_net_profit >= 0 ? "+" : ""}${plan.expected_portfolio_net_profit} (${plan.expected_portfolio_net_return_pct >= 0 ? "+" : ""}${plan.expected_portfolio_net_return_pct}%)`
+        );
+      }
+
+      stopOperationProgress(
+        true,
+        `Completed Daily Routine in ${
+          data.total_elapsed_sec || data.elapsed_sec || 0
+        }s. Recommended <strong>${
+          plan?.positions_count ?? 0
+        }</strong> diversified investment(s) (${fmtMoney(
+          plan?.total_allocated_capital ?? 0
+        )} invested, ${fmtMoney(plan?.unallocated_cash ?? 0)} cash reserve).`,
+        data.total_elapsed_sec || data.elapsed_sec
+      );
+    } catch (err: any) {
+      addLog("ERROR", "DailyRoutine", `Daily Routine request failed: ${err.message}`);
+      stopOperationProgress(false, `Daily Routine request failed: ${err.message}`);
+    }
+  };
+
+  // ==================== TRADING & TAX SIMULATION FUNCTIONS ====================
+  const applyTaxPreset = (presetKey: string) => {
+    setSimPreset(presetKey);
+    if (presetKey === "gpw_standard") {
+      setSimTaxRatePct("19.0");
+      setSimTaxMode("loss_offset");
+      setSimCommissionPct("0.19");
+      setSimMinCommission("3.00");
+      setSimSlippagePct("0.05");
+      setSimFxFeePct("0.00");
+      setSimFixedFee("0.00");
+    } else if (presetKey === "zero_commission") {
+      setSimTaxRatePct("19.0");
+      setSimTaxMode("loss_offset");
+      setSimCommissionPct("0.00");
+      setSimMinCommission("0.00");
+      setSimSlippagePct("0.10");
+      setSimFxFeePct("0.00");
+      setSimFixedFee("0.00");
+    } else if (presetKey === "ike_ikze_tax_free") {
+      setSimTaxRatePct("0.0");
+      setSimTaxMode("loss_offset");
+      setSimCommissionPct("0.19");
+      setSimMinCommission("3.00");
+      setSimSlippagePct("0.05");
+      setSimFxFeePct("0.00");
+      setSimFixedFee("0.00");
+    } else if (presetKey === "foreign_fx_broker") {
+      setSimTaxRatePct("19.0");
+      setSimTaxMode("loss_offset");
+      setSimCommissionPct("0.15");
+      setSimMinCommission("1.00");
+      setSimSlippagePct("0.05");
+      setSimFxFeePct("0.50");
+      setSimFixedFee("0.00");
+    } else if (presetKey === "zero_friction") {
+      setSimTaxRatePct("0.0");
+      setSimTaxMode("loss_offset");
+      setSimCommissionPct("0.00");
+      setSimMinCommission("0.00");
+      setSimSlippagePct("0.00");
+      setSimFxFeePct("0.00");
+      setSimFixedFee("0.00");
+    }
+  };
+
+  const buildSimulationPayload = (overrideModel?: string) => {
+    const modelVal = overrideModel || simModel;
+    const payload: Record<string, any> = {
+      model: modelVal,
+      horizon: simHorizon,
+      initial_capital: parseFloat(simInitialCapital) || 10000.0,
+      simulation_mode: simMode,
+      allocation_mode: simAllocationMode,
+      max_allocation_pct: parseFloat(simMaxAllocationPct) || 25.0,
+      ranking_horizon: simRankingHorizon,
+      round_whole_shares: simRoundWholeShares,
+      filter_unprofitable_after_fees: simFilterUnprofitable,
+      top_k: parseInt(simTopK, 10) || 5,
+      simulation_days: parseInt(simDays, 10) || 90,
+      min_predicted_return_pct: parseFloat(simMinReturnPct) || 0.0,
+      min_predicted_category: parseInt(simMinCategory, 10) || 1,
+      preset: simPreset,
+      tax_rate_pct: parseFloat(simTaxRatePct) || 0.0,
+      tax_mode: simTaxMode,
+      commission_pct: parseFloat(simCommissionPct) || 0.0,
+      min_commission: parseFloat(simMinCommission) || 0.0,
+      slippage_pct: parseFloat(simSlippagePct) || 0.0,
+      fx_fee_pct: parseFloat(simFxFeePct) || 0.0,
+      fixed_fee_per_trade: parseFloat(simFixedFee) || 0.0,
+      thresholds: parseThresholds(),
+    };
+
+    if (simStockIdInput.trim() && !isNaN(parseInt(simStockIdInput.trim(), 10))) {
+      payload.stock_id = parseInt(simStockIdInput.trim(), 10);
+    }
+    if (simTickerInput.trim()) {
+      payload.ticker = simTickerInput.trim();
+    }
+    if (
+      !payload.ticker &&
+      !payload.stock_id &&
+      simMaxStocks.trim() &&
+      parseInt(simMaxStocks.trim(), 10) > 0
+    ) {
+      payload.max_stocks = parseInt(simMaxStocks.trim(), 10);
+    }
+    if (simStopLossPct.trim() && parseFloat(simStopLossPct) > 0) {
+      payload.stop_loss_pct = parseFloat(simStopLossPct);
+    }
+    if (simTakeProfitPct.trim() && parseFloat(simTakeProfitPct) > 0) {
+      payload.take_profit_pct = parseFloat(simTakeProfitPct);
+    }
+    return payload;
+  };
+
+  const runTradingSimulation = async (forceAll = false) => {
+    setActivePage("simulate");
+    const chosenModel = forceAll ? "all" : simModel;
+    const endpoint =
+      chosenModel === "all" ? "/simulations/compare" : "/simulations/run";
+    const payload = buildSimulationPayload(chosenModel);
+    const targetDesc = payload.ticker
+      ? `ticker=${payload.ticker}`
+      : payload.stock_id
+      ? `stock_id=${payload.stock_id}`
+      : `ALL valid tickers${payload.max_stocks ? ` (limit=${payload.max_stocks})` : ""}`;
+
+    addLog(
+      "INFO",
+      "Simulation-Out",
+      `POST ${endpoint} -> MQTT '${
+        chosenModel === "all" ? "simulation/compare" : "simulation/run"
+      }' (${targetDesc}, horizon=${payload.horizon}d, tax=${payload.tax_rate_pct}%, fee=${payload.commission_pct}%)`
+    );
+
+    startOperationProgress(
+      `Simulating ${
+        chosenModel === "all" ? "ALL 29 Methods + Buy & Hold" : chosenModel
+      } (Tax=${payload.tax_rate_pct}%, Fee=${payload.commission_pct}%)`,
+      chosenModel,
+      [payload.horizon]
+    );
+
+    try {
+      const resp = await fetch(`${API_BASE}${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      setSimResponse(data);
+      setLatestResponse(data);
+
+      if (data.status !== "ok") {
+        addLog(
+          "ERROR",
+          "Simulation-In",
+          `Simulation error (id=${data.request_id}): ${
+            data.error || data.message || "Unknown error"
+          }`
+        );
+        stopOperationProgress(
+          false,
+          `Simulation error: ${data.error || data.message || "Check Logs"}`,
+          data.elapsed_sec
+        );
+        return;
+      }
+
+      if (data.primary_model_key) {
+        setSimActiveMethodKey(String(data.primary_model_key));
+      } else if (Array.isArray(data.leaderboard) && data.leaderboard.length > 0) {
+        setSimActiveMethodKey(String(data.leaderboard[0].model_key));
+      }
+
+      const best = data.best_method;
+      if (best) {
+        addLog(
+          "SUCCESS",
+          "SimResult",
+          `Best Method: ${best.model_name} | Net Final=${best.net_final_capital} (${
+            best.net_return_pct >= 0 ? "+" : ""
+          }${best.net_return_pct}%) | Gross=${best.gross_final_capital} | Tax Paid=${
+            best.total_tax_paid
+          } | Broker Fees=${best.total_commissions_paid} | Trades=${best.total_trades}`
+        );
+      }
+
+      stopOperationProgress(
+        true,
+        `Completed simulation (${data.stocks_evaluated || 1} stock(s), ${
+          data.trading_sessions || 0
+        } sessions) in ${data.elapsed_sec || 0}s. Top Net Pick: <strong>${
+          best?.model_name || "—"
+        }</strong> (${best?.net_return_pct >= 0 ? "+" : ""}${
+          best?.net_return_pct ?? 0
+        }% after taxes &amp; fees).`,
+        data.elapsed_sec
+      );
+    } catch (err: any) {
+      addLog("ERROR", "HTTP-Err", `Simulation request failed: ${err.message}`);
+      stopOperationProgress(false, `Simulation request failed: ${err.message}`);
+    }
+  };
+
   // Computed values
   const parsedThresholds = parseThresholds();
   const numCategories = parsedThresholds.length + 1;
@@ -1356,6 +1641,174 @@ export default function HomePage() {
     v !== null && v !== undefined ? `${(Number(v) * 100).toFixed(1)}%` : "—";
   const fmtNum = (v: any) =>
     v !== null && v !== undefined ? Number(v).toFixed(4) : "—";
+  const fmtMoney = (v: any) =>
+    v !== null && v !== undefined
+      ? Number(v).toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })
+      : "—";
+
+  // Simulation computed tables, active method summary & SVG Equity Curve geometry
+  const simLeaderboardAll: any[] = simResponse?.leaderboard || [];
+  const activeSimSummary =
+    simLeaderboardAll.find((item) => item.model_key === simActiveMethodKey) ||
+    simResponse?.best_method ||
+    simLeaderboardAll[0] ||
+    null;
+
+  const activeSimCurve: any[] =
+    (simResponse?.equity_curves_by_method &&
+      simResponse.equity_curves_by_method[
+        activeSimSummary?.model_key || simActiveMethodKey
+      ]) ||
+    [];
+
+  const activeSimTickers: any[] =
+    (simResponse?.per_ticker_by_method &&
+      simResponse.per_ticker_by_method[
+        activeSimSummary?.model_key || simActiveMethodKey
+      ]) ||
+    [];
+
+  const activeSimTrades: any[] =
+    (simResponse?.trades_by_method &&
+      simResponse.trades_by_method[
+        activeSimSummary?.model_key || simActiveMethodKey
+      ]) ||
+    [];
+
+  const toggleSimLbSort = (col: string) => {
+    if (simLbSortCol === col) {
+      setSimLbSortAsc(!simLbSortAsc);
+    } else {
+      setSimLbSortCol(col);
+      setSimLbSortAsc(col === "rank" || col === "model_name");
+    }
+  };
+
+  const toggleSimTickerSort = (col: string) => {
+    if (simTickerSortCol === col) {
+      setSimTickerSortAsc(!simTickerSortAsc);
+    } else {
+      setSimTickerSortCol(col);
+      setSimTickerSortAsc(col === "ticker" || col === "stock_id");
+    }
+  };
+
+  const toggleSimTradeSort = (col: string) => {
+    if (simTradeSortCol === col) {
+      setSimTradeSortAsc(!simTradeSortAsc);
+    } else {
+      setSimTradeSortCol(col);
+      setSimTradeSortAsc(col === "trade_id" || col === "entry_date");
+    }
+  };
+
+  const sortedSimLeaderboard = [...simLeaderboardAll]
+    .filter((r) => {
+      if (!simSearchQuery.trim()) return true;
+      const q = simSearchQuery.trim().toLowerCase();
+      return (
+        String(r.model_name).toLowerCase().includes(q) ||
+        String(r.model_key).toLowerCase().includes(q)
+      );
+    })
+    .sort((a: any, b: any) => {
+      const va = a[simLbSortCol];
+      const vb = b[simLbSortCol];
+      if (typeof va === "string" && typeof vb === "string") {
+        return simLbSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+      }
+      const na = Number(va ?? 0);
+      const nb = Number(vb ?? 0);
+      return simLbSortAsc ? na - nb : nb - na;
+    });
+
+  const sortedSimTickers = [...activeSimTickers]
+    .filter((r) => {
+      if (!simSearchQuery.trim()) return true;
+      const q = simSearchQuery.trim().toLowerCase();
+      return (
+        String(r.ticker).toLowerCase().includes(q) ||
+        String(r.name).toLowerCase().includes(q) ||
+        String(r.stock_id).includes(q)
+      );
+    })
+    .sort((a: any, b: any) => {
+      const va = a[simTickerSortCol];
+      const vb = b[simTickerSortCol];
+      if (typeof va === "string" && typeof vb === "string") {
+        return simTickerSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+      }
+      const na = Number(va ?? 0);
+      const nb = Number(vb ?? 0);
+      return simTickerSortAsc ? na - nb : nb - na;
+    });
+
+  const sortedSimTrades = [...activeSimTrades]
+    .filter((r) => {
+      if (!simSearchQuery.trim()) return true;
+      const q = simSearchQuery.trim().toLowerCase();
+      return (
+        String(r.ticker).toLowerCase().includes(q) ||
+        String(r.entry_date).toLowerCase().includes(q) ||
+        String(r.exit_reason).toLowerCase().includes(q)
+      );
+    })
+    .sort((a: any, b: any) => {
+      const va = a[simTradeSortCol];
+      const vb = b[simTradeSortCol];
+      if (typeof va === "string" && typeof vb === "string") {
+        return simTradeSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+      }
+      const na = Number(va ?? 0);
+      const nb = Number(vb ?? 0);
+      return simTradeSortAsc ? na - nb : nb - na;
+    });
+
+  // Build SVG polyline points for Gross Equity, Net Equity (After Taxes & Fees), and Buy & Hold Benchmark
+  const simChartPaths = (() => {
+    if (!activeSimCurve || activeSimCurve.length < 2) return null;
+    const W = 760;
+    const H = 120;
+    const padX = 12;
+    const padY = 12;
+    const allVals: number[] = [];
+    for (const pt of activeSimCurve) {
+      if (typeof pt.gross_equity === "number") allVals.push(pt.gross_equity);
+      if (typeof pt.net_equity === "number") allVals.push(pt.net_equity);
+      if (typeof pt.benchmark_equity === "number")
+        allVals.push(pt.benchmark_equity);
+    }
+    const minV = Math.min(...allVals);
+    const maxV = Math.max(...allVals);
+    const span = Math.max(maxV - minV, 1.0);
+
+    const toCoords = (key: string) =>
+      activeSimCurve
+        .map((pt, idx) => {
+          const x =
+            padX +
+            (idx / Math.max(1, activeSimCurve.length - 1)) * (W - 2 * padX);
+          const v = Number(pt[key] ?? minV);
+          const y = H - padY - ((v - minV) / span) * (H - 2 * padY);
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(" ");
+
+    return {
+      W,
+      H,
+      minV,
+      maxV,
+      grossPoints: toCoords("gross_equity"),
+      netPoints: toCoords("net_equity"),
+      benchPoints: toCoords("benchmark_equity"),
+      startDate: activeSimCurve[0]?.date,
+      endDate: activeSimCurve[activeSimCurve.length - 1]?.date,
+    };
+  })();
 
   return (
     <div className="app-shell">
@@ -1367,6 +1820,13 @@ export default function HomePage() {
         </div>
 
         <nav className="nav-menu">
+          <button
+            className={`nav-btn ${activePage === "daily" ? "active" : ""}`}
+            onClick={() => setActivePage("daily")}
+            title="Switch to Daily Routine workspace: 1. Pull Stock Prices -> 2. Calculate Indicators -> 3. Predict 1d/2d Prices -> 4. Return Best Diversified Investments with exact money to invest"
+          >
+            ★ Daily Routine (1→4)
+          </button>
           <button
             className={`nav-btn ${activePage === "predict" ? "active" : ""}`}
             onClick={() => setActivePage("predict")}
@@ -1382,18 +1842,25 @@ export default function HomePage() {
             2. Train, Splits &amp; Categories
           </button>
           <button
+            className={`nav-btn ${activePage === "simulate" ? "active" : ""}`}
+            onClick={() => setActivePage("simulate")}
+            title="Switch to Trading & Tax Simulator workspace to backtest prediction methods with capital gains tax (Belka), broker commissions, slippage, and FX deductions"
+          >
+            3. Trading &amp; Tax Simulator
+          </button>
+          <button
             className={`nav-btn ${activePage === "data" ? "active" : ""}`}
             onClick={() => setActivePage("data")}
             title="Switch to Stocks, Prices & Indicators workspace to pull Yfinance data, compute technical indicators, and inspect PostgreSQL tables"
           >
-            3. Stocks, Prices &amp; Indicators
+            4. Stocks, Prices &amp; Indicators
           </button>
           <button
             className={`nav-btn ${activePage === "logs" ? "active" : ""}`}
             onClick={() => setActivePage("logs")}
             title="Switch to Live Logs & JSON workspace to view real-time MQTT telemetry logs and raw JSON payloads"
           >
-            4. Live Logs &amp; JSON ({logs.length})
+            5. Live Logs &amp; JSON ({logs.length})
           </button>
         </nav>
 
@@ -1447,6 +1914,626 @@ export default function HomePage() {
       </div>
 
       {/* 3. Main Viewport Workspace (Switches by activePage, Zero Window Scrolling) */}
+
+      {/* ==================== PAGE 0: DAILY ROUTINE (STEPS 1 -> 4) ==================== */}
+      {activePage === "daily" && (() => {
+        const effDailyData = dailyResponse || latestResponse;
+        const invPlan = effDailyData?.investment_plan || null;
+        const allocations: any[] = invPlan?.allocations || [];
+        const routineSteps = effDailyData?.routine_steps || {};
+        const s1 = routineSteps.step1_pull_prices;
+        const s2 = routineSteps.step2_calculate_indicators;
+        const s3 = routineSteps.step3_predict_prices;
+        const s4 = routineSteps.step4_best_investments;
+
+        const allDailyStocks: any[] = (effDailyData?.stocks || []).filter((st: any) => {
+          if (!dailySearchQuery.trim()) return true;
+          const q = dailySearchQuery.trim().toLowerCase();
+          return (
+            String(st.ticker || "").toLowerCase().includes(q) ||
+            String(st.name || "").toLowerCase().includes(q) ||
+            String(st.stock_id || "").includes(q)
+          );
+        });
+
+        return (
+          <div className="workspace workspace-split-wide">
+            {/* Left Panel: 4-Step Daily Routine Pipeline & Diversification Settings */}
+            <div className="panel">
+              <div className="panel-header">
+                <div className="panel-title">Daily Routine &amp; Diversification</div>
+              </div>
+              <div className="panel-scroll">
+                {/* Step 1 & Step 2 Toggles */}
+                <div className="stat-box" style={{ marginBottom: "0.65rem" }}>
+                  <label style={{ fontWeight: 700, marginBottom: "0.35rem", display: "block" }}>
+                    Pipeline Steps 1 &amp; 2 (Data &amp; Indicators)
+                  </label>
+                  <div className="checkbox-group" style={{ flexDirection: "column", alignItems: "flex-start", gap: "0.35rem" }}>
+                    <label className="chip-label" style={{ width: "100%" }}>
+                      <input
+                        type="checkbox"
+                        checked={dailyPullPrices}
+                        onChange={(e) => setDailyPullPrices(e.target.checked)}
+                      />{" "}
+                      <strong>1. Pull Latest Stock Prices</strong> (YfinanceService)
+                    </label>
+                    {dailyPullPrices && (
+                      <label className="chip-label" style={{ marginLeft: "1.2rem", fontSize: "0.75rem" }}>
+                        <input
+                          type="checkbox"
+                          checked={dailyPullAllStocks}
+                          onChange={(e) => setDailyPullAllStocks(e.target.checked)}
+                        />{" "}
+                        Pull ALL stocks in DB (unchecked = active stocks with price history)
+                      </label>
+                    )}
+                    <label className="chip-label" style={{ width: "100%" }}>
+                      <input
+                        type="checkbox"
+                        checked={dailyCalcIndicators}
+                        onChange={(e) => setDailyCalcIndicators(e.target.checked)}
+                      />{" "}
+                      <strong>2. Calculate Technical Indicators</strong> (IndicatorService)
+                    </label>
+                  </div>
+                </div>
+
+                {/* Step 3: Prediction Horizon & Model Strategy */}
+                <div className="row-2">
+                  <div className="form-group">
+                    <label>3. Horizon Ranking Signal</label>
+                    <select
+                      value={dailyRankingHorizon}
+                      onChange={(e) =>
+                        setDailyRankingHorizon(
+                          e.target.value as "combined_1d_2d" | "2d" | "1d"
+                        )
+                      }
+                      title="Predict both 1-day and 2-day prices; choose whether investment ranking uses Combined 1d+2d confirmation, 2-day, or 1-day return"
+                    >
+                      <option value="combined_1d_2d">
+                        Combined 1d + 2d Confirmation
+                      </option>
+                      <option value="2d">2-Day Prediction (2d)</option>
+                      <option value="1d">1-Day Prediction (1d)</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>Prediction Model Strategy</label>
+                    <select
+                      value={dailyModel}
+                      onChange={(e) => setDailyModel(e.target.value)}
+                      title="Use multi-model consensus across all 29 methods or select a single model"
+                    >
+                      <option value="all">
+                        ★ All 29 Models (Consensus)
+                      </option>
+                      {MODEL_KEYS_LIST.map((mk) => (
+                        <option key={mk} value={mk}>
+                          {mk}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Step 4: Budget & Diversification Rules */}
+                <div className="row-2">
+                  <div className="form-group">
+                    <label>4. Total Investment Budget</label>
+                    <input
+                      type="number"
+                      step="500"
+                      value={dailyBudget}
+                      onChange={(e) => setDailyBudget(e.target.value)}
+                      title="Total capital available to allocate across diversified stock picks (e.g. 10,000 PLN)"
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>Top-K Stocks / Max % Per Stock</label>
+                    <div className="row-2">
+                      <input
+                        type="number"
+                        min="1"
+                        max="25"
+                        value={dailyTopK}
+                        onChange={(e) => setDailyTopK(e.target.value)}
+                        title="Maximum number of stocks to invest in (Top-K diversification)"
+                      />
+                      <input
+                        type="number"
+                        min="5"
+                        max="100"
+                        step="5"
+                        value={dailyMaxAllocPct}
+                        onChange={(e) => setDailyMaxAllocPct(e.target.value)}
+                        title="Strict maximum percentage of total budget allowed in any single stock (e.g. 25% cap guarantees never putting 100% into 1 stock)"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="row-2">
+                  <div className="form-group">
+                    <label>Diversification Sizing Mode</label>
+                    <select
+                      value={dailyAllocMode}
+                      onChange={(e) =>
+                        setDailyAllocMode(
+                          e.target.value as
+                            | "weighted"
+                            | "equal"
+                            | "inverse_volatility"
+                        )
+                      }
+                      title="How capital is distributed across the Top-K stocks (always respecting the Max % Per Stock cap)"
+                    >
+                      <option value="weighted">
+                        Return-Weighted (Capped at Max %)
+                      </option>
+                      <option value="equal">
+                        Equal-Weight (Capped at Max %)
+                      </option>
+                      <option value="inverse_volatility">
+                        Risk-Adjusted (Inverse Volatility)
+                      </option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label>Min Pred Return % / Min Cat</label>
+                    <div className="row-2">
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={dailyMinReturnPct}
+                        onChange={(e) => setDailyMinReturnPct(e.target.value)}
+                        title="Minimum predicted return percentage required for a stock to qualify for investment"
+                      />
+                      <select
+                        value={dailyMinCategory}
+                        onChange={(e) => setDailyMinCategory(e.target.value)}
+                      >
+                        {categoryBins.map((b) => (
+                          <option key={b.id} value={String(b.id)}>
+                            Cat ≥ {b.id}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="form-group">
+                  <label>Broker Fee &amp; Tax Preset</label>
+                  <select
+                    value={dailyPreset}
+                    onChange={(e) => setDailyPreset(e.target.value)}
+                  >
+                    <option value="gpw_standard">
+                      🇵🇱 GPW Standard (19% Tax + 0.19% Fee, min 3.00)
+                    </option>
+                    <option value="zero_commission">
+                      ⚡ Zero-Commission Broker (19% Tax + 0.10% Spread)
+                    </option>
+                    <option value="ike_ikze_tax_free">
+                      🛡 IKE / IKZE Tax-Free (0% Tax + 0.19% Fee, min 3.00)
+                    </option>
+                    <option value="foreign_fx_broker">
+                      🌍 Foreign Market + FX (19% Tax + 0.15% Fee + 0.50% FX)
+                    </option>
+                    <option value="zero_friction">
+                      🔬 Zero Friction Baseline (0% Tax / 0% Fee)
+                    </option>
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <div className="checkbox-group">
+                    <label className="chip-label">
+                      <input
+                        type="checkbox"
+                        checked={dailyRoundWholeShares}
+                        onChange={(e) =>
+                          setDailyRoundWholeShares(e.target.checked)
+                        }
+                      />{" "}
+                      Whole Shares Only
+                    </label>
+                    <label className="chip-label">
+                      <input
+                        type="checkbox"
+                        checked={dailyFilterUnprofitable}
+                        onChange={(e) =>
+                          setDailyFilterUnprofitable(e.target.checked)
+                        }
+                      />{" "}
+                      Filter Out Trades Below Broker Fees
+                    </label>
+                  </div>
+                </div>
+
+                <div className="btn-group" style={{ flexDirection: "column", gap: "0.45rem" }}>
+                  <button
+                    className="btn btn-primary"
+                    style={{ width: "100%", padding: "0.6rem" }}
+                    onClick={() => runDailyRoutine(false)}
+                    title="Execute the complete 4-step Daily Routine: 1. Pull Stock Prices -> 2. Calculate Indicators -> 3. Predict 1d/2d Prices -> 4. Compute Diversified Investment Allocations"
+                  >
+                    ▶ Run Daily Routine (Steps 1 → 4)
+                  </button>
+                  <button
+                    className="btn btn-purple"
+                    style={{ width: "100%" }}
+                    onClick={() => runDailyRoutine(true)}
+                    title="Skip price pulling and indicator recalculation and immediately run Steps 3 & 4 (Predict all 1d/2d prices & return best diversified investments)"
+                  >
+                    ⚡ Quick Run: Predict &amp; Allocate Only (Steps 3 → 4)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Panel: 4-Step Pipeline Status, Diversified Allocations & All 1d/2d Predictions */}
+            <div className="panel">
+              <div className="panel-header">
+                <div className="panel-title">
+                  Daily Routine Results &amp; Diversified Investment Plan
+                </div>
+                <div className="sub-tabs">
+                  <button
+                    className={`sub-tab ${
+                      dailySubTab === "investments" ? "active" : ""
+                    }`}
+                    onClick={() => setDailySubTab("investments")}
+                  >
+                    4. Best Investments ({allocations.length})
+                  </button>
+                  <button
+                    className={`sub-tab ${
+                      dailySubTab === "all_predictions" ? "active" : ""
+                    }`}
+                    onClick={() => setDailySubTab("all_predictions")}
+                  >
+                    3. All 1d &amp; 2d Predictions ({effDailyData?.stocks?.length || 0})
+                  </button>
+                </div>
+              </div>
+
+              {/* 4-Step Pipeline Status Bar */}
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(4, 1fr)",
+                  gap: "0.5rem",
+                  padding: "0.55rem 0.75rem",
+                  borderBottom: "1px solid var(--border)",
+                  background: "rgba(15, 23, 42, 0.45)",
+                }}
+              >
+                <div className="stat-box" style={{ padding: "0.4rem 0.55rem" }}>
+                  <div className="muted" style={{ fontSize: "0.7rem" }}>
+                    STEP 1: PULL PRICES
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: "0.82rem" }}>
+                    {s1
+                      ? s1.status === "skipped"
+                        ? "Skipped (Cached)"
+                        : `${s1.sent ?? 0} Updated / ${s1.skipped ?? 0} Up-to-date`
+                      : "Pending"}
+                  </div>
+                </div>
+                <div className="stat-box" style={{ padding: "0.4rem 0.55rem" }}>
+                  <div className="muted" style={{ fontSize: "0.7rem" }}>
+                    STEP 2: INDICATORS
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: "0.82rem" }}>
+                    {s2
+                      ? s2.status === "skipped"
+                        ? "Skipped (Cached)"
+                        : `${s2.tickers_updated ?? 0} Tickers (${s2.records_persisted ?? 0} rows)`
+                      : "Pending"}
+                  </div>
+                </div>
+                <div className="stat-box" style={{ padding: "0.4rem 0.55rem" }}>
+                  <div className="muted" style={{ fontSize: "0.7rem" }}>
+                    STEP 3: PREDICT 1D &amp; 2D
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: "0.82rem" }}>
+                    {effDailyData?.stocks
+                      ? `${effDailyData.stocks.length} Stocks (1d & 2d)`
+                      : s3
+                      ? `${s3.stocks_predicted ?? 0} Stocks`
+                      : "Pending"}
+                  </div>
+                </div>
+                <div className="stat-box" style={{ padding: "0.4rem 0.55rem" }}>
+                  <div className="muted" style={{ fontSize: "0.7rem" }}>
+                    STEP 4: DIVERSIFIED PLAN
+                  </div>
+                  <div style={{ fontWeight: 700, fontSize: "0.82rem", color: "var(--green)" }}>
+                    {invPlan
+                      ? `${invPlan.positions_count} Picks (${invPlan.allocation_utilization_pct}% Invested)`
+                      : s4
+                      ? `${s4.recommended_positions ?? 0} Picks`
+                      : "Pending"}
+                  </div>
+                </div>
+              </div>
+
+              {/* Capital Allocation Summary KPI Strip */}
+              {invPlan && (
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(5, 1fr)",
+                    gap: "0.5rem",
+                    padding: "0.55rem 0.75rem",
+                    borderBottom: "1px solid var(--border)",
+                  }}
+                >
+                  <div className="stat-box" style={{ padding: "0.4rem 0.55rem" }}>
+                    <div className="muted" style={{ fontSize: "0.68rem" }}>
+                      TOTAL BUDGET
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: "0.92rem" }}>
+                      {fmtMoney(invPlan.budget)} PLN
+                    </div>
+                  </div>
+                  <div className="stat-box" style={{ padding: "0.4rem 0.55rem" }}>
+                    <div className="muted" style={{ fontSize: "0.68rem" }}>
+                      MONEY TO INVEST
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: "0.92rem", color: "var(--accent)" }}>
+                      {fmtMoney(invPlan.total_allocated_capital)} PLN ({invPlan.allocation_utilization_pct}%)
+                    </div>
+                  </div>
+                  <div className="stat-box" style={{ padding: "0.4rem 0.55rem" }}>
+                    <div className="muted" style={{ fontSize: "0.68rem" }}>
+                      CASH RESERVE (UNALLOCATED)
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: "0.92rem" }}>
+                      {fmtMoney(invPlan.unallocated_cash)} PLN
+                    </div>
+                  </div>
+                  <div className="stat-box" style={{ padding: "0.4rem 0.55rem" }}>
+                    <div className="muted" style={{ fontSize: "0.68rem" }}>
+                      DIVERSIFICATION
+                    </div>
+                    <div style={{ fontWeight: 700, fontSize: "0.86rem" }}>
+                      {invPlan.positions_count} / {invPlan.top_k} Stocks (Max {invPlan.max_allocation_pct}%)
+                    </div>
+                  </div>
+                  <div className="stat-box" style={{ padding: "0.4rem 0.55rem" }}>
+                    <div className="muted" style={{ fontSize: "0.68rem" }}>
+                      EXPECTED NET PROFIT
+                    </div>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        fontSize: "0.92rem",
+                        color:
+                          invPlan.expected_portfolio_net_profit >= 0
+                            ? "var(--green)"
+                            : "var(--red)",
+                      }}
+                    >
+                      {invPlan.expected_portfolio_net_profit >= 0 ? "+" : ""}
+                      {fmtMoney(invPlan.expected_portfolio_net_profit)} PLN (
+                      {invPlan.expected_portfolio_net_return_pct >= 0 ? "+" : ""}
+                      {invPlan.expected_portfolio_net_return_pct}%)
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {invPlan?.diversification_note && (
+                <div
+                  style={{
+                    padding: "0.4rem 0.75rem",
+                    fontSize: "0.78rem",
+                    background: "rgba(56, 189, 248, 0.08)",
+                    borderBottom: "1px solid var(--border)",
+                  }}
+                >
+                  <strong>Strategy Note:</strong> {invPlan.diversification_note}
+                </div>
+              )}
+
+              {/* Sub-tab 1: Recommended Diversified Investments Table */}
+              {dailySubTab === "investments" && (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Rank</th>
+                        <th>Ticker</th>
+                        <th>Company</th>
+                        <th>Current Price</th>
+                        <th>1d Pred Price (%)</th>
+                        <th>2d Pred Price (%)</th>
+                        <th>20d Vol</th>
+                        <th>Weight %</th>
+                        <th>Shares to Buy</th>
+                        <th>Money to Invest</th>
+                        <th>Est. Fees</th>
+                        <th>Exp. Net Profit</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {allocations.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={12}
+                            className="muted"
+                            style={{ textAlign: "center", padding: "2rem" }}
+                          >
+                            {invPlan
+                              ? invPlan.diversification_note
+                              : "Click 'Run Daily Routine (Steps 1 → 4)' or 'Quick Run (Steps 3 → 4)' to generate today's diversified investment allocations."}
+                          </td>
+                        </tr>
+                      ) : (
+                        allocations.map((item: any) => (
+                          <tr key={item.stock_id}>
+                            <td>
+                              <strong>#{item.rank}</strong>
+                            </td>
+                            <td>
+                              <strong>{item.ticker}</strong>
+                            </td>
+                            <td>{item.name}</td>
+                            <td>{fmtMoney(item.current_price)}</td>
+                            <td
+                              className={
+                                item.predicted_return_1d >= 0
+                                  ? "dir-up"
+                                  : "dir-down"
+                              }
+                            >
+                              <strong>{fmtMoney(item.predicted_price_1d)}</strong>{" "}
+                              ({item.predicted_return_1d_pct})
+                            </td>
+                            <td
+                              className={
+                                item.predicted_return_2d >= 0
+                                  ? "dir-up"
+                                  : "dir-down"
+                              }
+                            >
+                              <strong>{fmtMoney(item.predicted_price_2d)}</strong>{" "}
+                              ({item.predicted_return_2d_pct})
+                            </td>
+                            <td>{item.volatility_20d_pct}</td>
+                            <td>
+                              <strong>{item.actual_weight_pct}%</strong>{" "}
+                              <span className="muted" style={{ fontSize: "0.7rem" }}>
+                                (cap {invPlan?.max_allocation_pct}%)
+                              </span>
+                            </td>
+                            <td>
+                              <strong>{item.shares}</strong>
+                            </td>
+                            <td style={{ color: "var(--accent)", fontWeight: 700 }}>
+                              {fmtMoney(item.allocated_amount)} PLN
+                            </td>
+                            <td className="muted">
+                              {fmtMoney(item.estimated_total_fees)}
+                            </td>
+                            <td
+                              className={
+                                item.expected_net_profit >= 0
+                                  ? "dir-up"
+                                  : "dir-down"
+                              }
+                            >
+                              <strong>
+                                {item.expected_net_profit >= 0 ? "+" : ""}
+                                {fmtMoney(item.expected_net_profit)} PLN
+                              </strong>{" "}
+                              ({item.expected_net_return_pct >= 0 ? "+" : ""}
+                              {item.expected_net_return_pct}%)
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {/* Sub-tab 2: All Predicted Stocks (1d & 2d) */}
+              {dailySubTab === "all_predictions" && (
+                <>
+                  <div className="table-toolbar">
+                    <div className="toolbar-left">
+                      <input
+                        type="text"
+                        className="toolbar-input"
+                        placeholder="Search ticker or company..."
+                        value={dailySearchQuery}
+                        onChange={(e) => setDailySearchQuery(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Ticker</th>
+                          <th>Company</th>
+                          <th>Date</th>
+                          <th>Current Close</th>
+                          <th>1d Pred Price</th>
+                          <th>1d Pred Return</th>
+                          <th>1d Category</th>
+                          <th>2d Pred Price</th>
+                          <th>2d Pred Return</th>
+                          <th>2d Category</th>
+                          <th>20d Volatility</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {allDailyStocks.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={11}
+                              className="muted"
+                              style={{ textAlign: "center", padding: "2rem" }}
+                            >
+                              No predicted stocks loaded yet. Run the Daily Routine to view all 1d &amp; 2d price predictions.
+                            </td>
+                          </tr>
+                        ) : (
+                          allDailyStocks.map((st: any) => {
+                            const c1 = st.horizons?.["1d"]?.consensus || {};
+                            const c2 = st.horizons?.["2d"]?.consensus || {};
+                            const r1 = Number(c1.mean_predicted_return ?? 0);
+                            const r2 = Number(c2.mean_predicted_return ?? 0);
+                            return (
+                              <tr key={st.stock_id}>
+                                <td>
+                                  <strong>{st.ticker}</strong>
+                                </td>
+                                <td>{st.name}</td>
+                                <td>{st.datetime}</td>
+                                <td>{fmtMoney(st.close)}</td>
+                                <td>
+                                  <strong>
+                                    {fmtMoney(c1.mean_predicted_price)}
+                                  </strong>
+                                </td>
+                                <td className={r1 >= 0 ? "dir-up" : "dir-down"}>
+                                  {c1.mean_predicted_return_pct || "—"}
+                                </td>
+                                <td>{c1.category_from_mean_label || "—"}</td>
+                                <td>
+                                  <strong>
+                                    {fmtMoney(c2.mean_predicted_price)}
+                                  </strong>
+                                </td>
+                                <td className={r2 >= 0 ? "dir-up" : "dir-down"}>
+                                  {c2.mean_predicted_return_pct || "—"}
+                                </td>
+                                <td>{c2.category_from_mean_label || "—"}</td>
+                                <td>
+                                  {st.volatility_20d
+                                    ? `${(Number(st.volatility_20d) * 100).toFixed(2)}%`
+                                    : "—"}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ==================== PAGE 1: PREDICT & COMPARE ==================== */}
       {activePage === "predict" && (
@@ -3365,6 +4452,1526 @@ export default function HomePage() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== PAGE 3: TRADING & TAX SIMULATOR ==================== */}
+      {activePage === "simulate" && (
+        <div className="workspace workspace-split-wide">
+          {/* Left Panel: Simulation Strategy, Tax Presets & Deduction Inputs */}
+          <div className="panel">
+            <div className="panel-header">
+              <div className="panel-title">
+                Trading &amp; Tax Simulation Controls
+              </div>
+            </div>
+            <div className="panel-scroll">
+              {/* 1. Target Stock / Universe */}
+              <div className="form-group">
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    marginBottom: "0.25rem",
+                  }}
+                >
+                  <label style={{ marginBottom: 0 }}>
+                    Ticker or Stock ID{" "}
+                    <span className="muted" style={{ textTransform: "none" }}>
+                      (Empty = ALL Valid)
+                    </span>
+                  </label>
+                  {(simTickerInput || simStockIdInput) && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ padding: "0.1rem 0.4rem", fontSize: "0.68rem" }}
+                      onClick={() => {
+                        setSimTickerInput("");
+                        setSimStockIdInput("");
+                      }}
+                      title="Clear ticker filter to simulate portfolio trading across ALL valid tickers in PostgreSQL"
+                    >
+                      ✕ Clear (All Tickers)
+                    </button>
+                  )}
+                </div>
+                <div className="row-2">
+                  <input
+                    type="text"
+                    list="tickerList"
+                    placeholder="ALL Tickers (or e.g. MAIR)"
+                    value={simTickerInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSimTickerInput(val);
+                      const found = availableStocksMeta.find(
+                        (s) =>
+                          s.ticker.toLowerCase() === val.trim().toLowerCase()
+                      );
+                      setSimStockIdInput(found ? String(found.stock_id) : "");
+                    }}
+                    title="Enter a specific ticker symbol or leave empty to simulate across all valid stocks"
+                  />
+                  <input
+                    type="number"
+                    placeholder="Stock ID (Empty=ALL)"
+                    value={simStockIdInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSimStockIdInput(val);
+                      const found = availableStocksMeta.find(
+                        (s) => String(s.stock_id) === val.trim()
+                      );
+                      setSimTickerInput(found ? found.ticker : "");
+                    }}
+                    title="Enter a numeric stock_id or leave empty to simulate across all valid stocks"
+                  />
+                </div>
+              </div>
+
+              {/* 2. Capital, Horizon, Simulation Mode & Window */}
+              <div className="row-2">
+                <div className="form-group">
+                  <label>Initial Capital</label>
+                  <input
+                    type="number"
+                    value={simInitialCapital}
+                    onChange={(e) => setSimInitialCapital(e.target.value)}
+                    title="Starting portfolio capital before any trades (e.g. 10,000 PLN / USD)"
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Holding Horizon (Days)</label>
+                  <select
+                    value={simHorizon}
+                    onChange={(e) => setSimHorizon(parseInt(e.target.value, 10))}
+                    title="Number of trading sessions each position is held before rebalancing"
+                  >
+                    {[1, 2, 3, 5, 7, 10].map((h) => (
+                      <option key={h} value={h}>
+                        {h}d Rebalance Step
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="row-2">
+                <div className="form-group">
+                  <label>Simulation Strategy Mode</label>
+                  <select
+                    value={simMode}
+                    onChange={(e) =>
+                      setSimMode(e.target.value as "portfolio" | "per_stock")
+                    }
+                    title="Choose Top-K Multi-Stock Portfolio allocation or trade every qualifying stock independently"
+                  >
+                    <option value="portfolio">
+                      Top-K Multi-Stock Portfolio
+                    </option>
+                    <option value="per_stock">
+                      All Qualifying Stocks Every Step
+                    </option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label>Top-K Positions / Sim Days</label>
+                  <div className="row-2">
+                    <input
+                      type="number"
+                      placeholder="Top K (5)"
+                      value={simTopK}
+                      onChange={(e) => setSimTopK(e.target.value)}
+                      title="Maximum concurrent top-ranked stocks bought at each rebalance step"
+                    />
+                    <input
+                      type="number"
+                      placeholder="Days (90)"
+                      value={simDays}
+                      onChange={(e) => setSimDays(e.target.value)}
+                      title="Number of historical out-of-sample trading sessions to simulate"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 2.5 Diversification & Position Sizing Strategy (Shared with Daily Routine) */}
+              <div className="row-2">
+                <div className="form-group">
+                  <label>Diversification Sizing / Max % Cap</label>
+                  <div className="row-2">
+                    <select
+                      value={simAllocationMode}
+                      onChange={(e) =>
+                        setSimAllocationMode(
+                          e.target.value as
+                            | "equal"
+                            | "weighted"
+                            | "inverse_volatility"
+                        )
+                      }
+                      title="Position sizing method across selected Top-K stocks"
+                    >
+                      <option value="weighted">Return-Weighted</option>
+                      <option value="equal">Equal-Weight</option>
+                      <option value="inverse_volatility">
+                        Inverse Volatility
+                      </option>
+                    </select>
+                    <input
+                      type="number"
+                      min="5"
+                      max="100"
+                      step="5"
+                      placeholder="Max % (25)"
+                      value={simMaxAllocationPct}
+                      onChange={(e) => setSimMaxAllocationPct(e.target.value)}
+                      title="Strict maximum percentage of portfolio equity allocated to a single stock (e.g. 25% cap keeps leftover capital in cash when fewer stocks qualify)"
+                    />
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label>Horizon Signal &amp; Share Rules</label>
+                  <select
+                    value={simRankingHorizon}
+                    onChange={(e) =>
+                      setSimRankingHorizon(
+                        e.target.value as "combined_1d_2d" | "2d" | "1d"
+                      )
+                    }
+                    title="Use combined 1d+2d confirmation or single-horizon signal to rank trades"
+                  >
+                    <option value="combined_1d_2d">
+                      Combined 1d + 2d Confirmation
+                    </option>
+                    <option value="2d">2-Day Prediction Signal</option>
+                    <option value="1d">1-Day Prediction Signal</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <div className="checkbox-group">
+                  <label className="chip-label">
+                    <input
+                      type="checkbox"
+                      checked={simRoundWholeShares}
+                      onChange={(e) =>
+                        setSimRoundWholeShares(e.target.checked)
+                      }
+                    />{" "}
+                    Whole Shares Only
+                  </label>
+                  <label className="chip-label">
+                    <input
+                      type="checkbox"
+                      checked={simFilterUnprofitable}
+                      onChange={(e) =>
+                        setSimFilterUnprofitable(e.target.checked)
+                      }
+                    />{" "}
+                    Filter Trades Below Broker Fees
+                  </label>
+                </div>
+              </div>
+
+              {/* 3. Entry Thresholds & Stop-Loss / Take-Profit */}
+              <div className="row-2">
+                <div className="form-group">
+                  <label>Min Pred Return % / Min Cat</label>
+                  <div className="row-2">
+                    <input
+                      type="number"
+                      step="0.1"
+                      placeholder="Min % (0.0)"
+                      value={simMinReturnPct}
+                      onChange={(e) => setSimMinReturnPct(e.target.value)}
+                      title="Minimum predicted return percentage required to enter a long trade (e.g. 0.0% for any positive return)"
+                    />
+                    <select
+                      value={simMinCategory}
+                      onChange={(e) => setSimMinCategory(e.target.value)}
+                      title="Minimum predicted return category required to enter a trade"
+                    >
+                      {categoryBins.map((b) => (
+                        <option key={b.id} value={String(b.id)}>
+                          Cat ≥ {b.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label>Stop-Loss % / Take-Profit %</label>
+                  <div className="row-2">
+                    <input
+                      type="number"
+                      step="0.5"
+                      placeholder="SL % (Opt)"
+                      value={simStopLossPct}
+                      onChange={(e) => setSimStopLossPct(e.target.value)}
+                      title="Optional Stop-Loss percentage trigger within the holding period (e.g. 3.0 for -3% stop)"
+                    />
+                    <input
+                      type="number"
+                      step="0.5"
+                      placeholder="TP % (Opt)"
+                      value={simTakeProfitPct}
+                      onChange={(e) => setSimTakeProfitPct(e.target.value)}
+                      title="Optional Take-Profit percentage trigger within the holding period (e.g. 6.0 for +6% target)"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 4. One-Click Tax & Broker Fee Presets */}
+              <div className="form-group">
+                <label>Tax &amp; Broker Fee Presets</label>
+                <div className="preset-grid">
+                  <button
+                    type="button"
+                    className={`preset-btn ${
+                      simPreset === "gpw_standard" ? "active" : ""
+                    }`}
+                    onClick={() => applyTaxPreset("gpw_standard")}
+                    title="Apply Polish GPW Standard preset: 19% Belka Capital Gains Tax (with Loss Offset shield), 0.19% broker commission (min 3.00), and 0.05% execution slippage"
+                  >
+                    🇵🇱 GPW Standard (19% Tax + 0.19% Fee)
+                  </button>
+                  <button
+                    type="button"
+                    className={`preset-btn ${
+                      simPreset === "zero_commission" ? "active" : ""
+                    }`}
+                    onClick={() => applyTaxPreset("zero_commission")}
+                    title="Apply Zero-Commission Broker preset: 19% Capital Gains Tax, 0% broker commission, and 0.10% bid-ask spread/slippage"
+                  >
+                    ⚡ Zero-Fee Broker (19% Tax + 0.10% Spread)
+                  </button>
+                  <button
+                    type="button"
+                    className={`preset-btn ${
+                      simPreset === "ike_ikze_tax_free" ? "active" : ""
+                    }`}
+                    onClick={() => applyTaxPreset("ike_ikze_tax_free")}
+                    title="Apply IKE / IKZE Retirement Account preset: 0% Capital Gains Tax, 0.19% broker commission (min 3.00), and 0.05% slippage"
+                  >
+                    🛡 IKE / IKZE Tax-Free (0% Tax + 0.19% Fee)
+                  </button>
+                  <button
+                    type="button"
+                    className={`preset-btn ${
+                      simPreset === "foreign_fx_broker" ? "active" : ""
+                    }`}
+                    onClick={() => applyTaxPreset("foreign_fx_broker")}
+                    title="Apply Foreign Stock + FX Conversion preset: 19% Capital Gains Tax, 0.15% commission, 0.05% slippage, and 0.50% FX conversion fee"
+                  >
+                    🌍 Foreign + FX (19% Tax + 0.50% FX)
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className={`preset-btn ${
+                    simPreset === "zero_friction" ? "active" : ""
+                  }`}
+                  style={{ width: "100%", textAlign: "center" }}
+                  onClick={() => applyTaxPreset("zero_friction")}
+                  title="Apply Zero Friction baseline: 0% tax, 0% broker commission, 0% slippage (pure gross signal benchmark)"
+                >
+                  🔬 Zero Friction Baseline (0% Tax / 0% Broker Fees / 0% Slippage)
+                </button>
+              </div>
+
+              {/* 5. Custom Taxes & Deductions Configuration */}
+              <div className="row-2">
+                <div className="form-group">
+                  <label>Capital Gains Tax %</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={simTaxRatePct}
+                    onChange={(e) => {
+                      setSimTaxRatePct(e.target.value);
+                      setSimPreset("custom");
+                    }}
+                    title="Capital gains tax percentage deducted from realized trading profits (e.g. 19% Belka tax)"
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Tax Accounting Mode</label>
+                  <select
+                    value={simTaxMode}
+                    onChange={(e) => {
+                      setSimTaxMode(
+                        e.target.value as
+                          | "loss_offset"
+                          | "per_trade"
+                          | "end_of_simulation"
+                      );
+                      setSimPreset("custom");
+                    }}
+                    title="Loss Offset (tax charged only on new cumulative net profit highs so losses offset gains), Per Profitable Trade, or End of Simulation settlement"
+                  >
+                    <option value="loss_offset">
+                      Loss Offset (Tax Shield)
+                    </option>
+                    <option value="per_trade">
+                      Per Profitable Trade (No Offset)
+                    </option>
+                    <option value="end_of_simulation">
+                      End-of-Period Settlement
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="row-2">
+                <div className="form-group">
+                  <label>Broker Fee % / Min Fee</label>
+                  <div className="row-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      placeholder="Fee % (0.19)"
+                      value={simCommissionPct}
+                      onChange={(e) => {
+                        setSimCommissionPct(e.target.value);
+                        setSimPreset("custom");
+                      }}
+                      title="Broker transaction commission percentage charged on both BUY and SELL orders (e.g. 0.19%)"
+                    />
+                    <input
+                      type="number"
+                      step="0.5"
+                      placeholder="Min (3.00)"
+                      value={simMinCommission}
+                      onChange={(e) => {
+                        setSimMinCommission(e.target.value);
+                        setSimPreset("custom");
+                      }}
+                      title="Minimum broker commission per order leg (e.g. 3.00 PLN / $1.00)"
+                    />
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label>Slippage % / FX Fee %</label>
+                  <div className="row-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      placeholder="Slip % (0.05)"
+                      value={simSlippagePct}
+                      onChange={(e) => {
+                        setSimSlippagePct(e.target.value);
+                        setSimPreset("custom");
+                      }}
+                      title="Adverse execution slippage / half bid-ask spread percentage deducted on entry and exit"
+                    />
+                    <input
+                      type="number"
+                      step="0.05"
+                      placeholder="FX % (0.00)"
+                      value={simFxFeePct}
+                      onChange={(e) => {
+                        setSimFxFeePct(e.target.value);
+                        setSimPreset("custom");
+                      }}
+                      title="Currency conversion fee percentage per order leg when trading foreign-currency stocks"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 6. Prediction Method Selection & Action Buttons */}
+              <div className="form-group">
+                <label>Prediction Method to Simulate</label>
+                <select
+                  value={simModel}
+                  onChange={(e) => setSimModel(e.target.value)}
+                  title="Choose a single prediction method or compare all 29 methods + Buy & Hold side-by-side"
+                >
+                  <option value="all">
+                    ★ Simulate &amp; Compare ALL 29 Methods + Buy &amp; Hold
+                  </option>
+                  {MODEL_KEYS_LIST.map((mk) => (
+                    <option key={mk} value={mk}>
+                      {mk}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="btn-group">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => runTradingSimulation(false)}
+                  title="Run trading & tax simulation for the selected method above (POST /simulations/run via MQTT)"
+                >
+                  Simulate Selected
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-purple"
+                  onClick={() => runTradingSimulation(true)}
+                  title="Simulate and compare all 29 prediction methods + Buy & Hold Benchmark under your configured tax and broker fee rules (POST /simulations/compare via MQTT)"
+                >
+                  Compare All 29 + B&amp;H
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Right Panel: Simulation Results, Equity Curve Chart & Interactive Tables */}
+          <div className="panel">
+            <div className="panel-header">
+              <div className="sub-tabs">
+                <button
+                  type="button"
+                  className={`sub-tab-btn ${
+                    simSubTab === "daily" ? "active" : ""
+                  }`}
+                  onClick={() => setSimSubTab("daily")}
+                  title="Inspect the day-by-day equity progression for every single simulated day as it is generated"
+                >
+                  Daily Progression ({activeSimCurve.length} Days)
+                </button>
+                <button
+                  type="button"
+                  className={`sub-tab-btn ${
+                    simSubTab === "leaderboard" ? "active" : ""
+                  }`}
+                  onClick={() => setSimSubTab("leaderboard")}
+                  title="Compare all simulated prediction methods and Buy & Hold ranked by Net Final Capital after taxes and broker fees"
+                >
+                  Method Leaderboard ({simLeaderboardAll.length})
+                </button>
+                <button
+                  type="button"
+                  className={`sub-tab-btn ${
+                    simSubTab === "tickers" ? "active" : ""
+                  }`}
+                  onClick={() => setSimSubTab("tickers")}
+                  title="Inspect per-ticker profit, taxes paid, broker commissions, and win rate for the active method"
+                >
+                  Per-Ticker Breakdown ({activeSimTickers.length})
+                </button>
+                <button
+                  type="button"
+                  className={`sub-tab-btn ${
+                    simSubTab === "trades" ? "active" : ""
+                  }`}
+                  onClick={() => setSimSubTab("trades")}
+                  title="Inspect the chronological trade ledger with entry/exit prices, predicted prices, taxes, commissions, and net P&L per trade"
+                >
+                  Trade Ledger ({activeSimTrades.length})
+                </button>
+              </div>
+
+              <div
+                style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}
+              >
+                {simLeaderboardAll.length > 0 && (
+                  <select
+                    className="toolbar-select"
+                    value={activeSimSummary?.model_key || simActiveMethodKey}
+                    onChange={(e) => setSimActiveMethodKey(e.target.value)}
+                    title="Switch the Equity Curve, Summary Cards, Per-Ticker Breakdown, and Trade Ledger to any simulated prediction method"
+                  >
+                    {simLeaderboardAll.map((item) => (
+                      <option key={item.model_key} value={item.model_key}>
+                        #{item.rank} {item.model_name} (Net:{" "}
+                        {item.net_return_pct >= 0 ? "+" : ""}
+                        {item.net_return_pct}%)
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <input
+                  type="text"
+                  className="toolbar-input"
+                  placeholder="Filter table..."
+                  value={simSearchQuery}
+                  onChange={(e) => setSimSearchQuery(e.target.value)}
+                  title="Filter the active simulation table by method name, ticker, date, or exit reason"
+                />
+              </div>
+            </div>
+
+            {/* 1. Top Summary Stat Cards for Active Method */}
+            <div className="consensus-grid">
+              <div className="stat-box">
+                <div className="stat-label">
+                  Net Final Capital ({activeSimSummary?.model_name || "—"})
+                </div>
+                <div className="stat-value">
+                  {activeSimSummary ? (
+                    <span
+                      className={
+                        activeSimSummary.net_profit >= 0 ? "dir-up" : "dir-down"
+                      }
+                    >
+                      {fmtMoney(activeSimSummary.net_final_capital)} (
+                      {activeSimSummary.net_return_pct >= 0 ? "+" : ""}
+                      {activeSimSummary.net_return_pct}%)
+                    </span>
+                  ) : (
+                    "—"
+                  )}
+                </div>
+                <div className="stat-sub">
+                  Initial: {fmtMoney(simResponse?.initial_capital || simInitialCapital)}{" "}
+                  • Net P&amp;L:{" "}
+                  {activeSimSummary
+                    ? `${activeSimSummary.net_profit >= 0 ? "+" : ""}${fmtMoney(
+                        activeSimSummary.net_profit
+                      )}`
+                    : "—"}
+                </div>
+              </div>
+
+              <div className="stat-box">
+                <div className="stat-label">Gross Final (Before Taxes/Fees)</div>
+                <div className="stat-value">
+                  {activeSimSummary ? (
+                    <span
+                      className={
+                        activeSimSummary.gross_profit >= 0
+                          ? "dir-up"
+                          : "dir-down"
+                      }
+                    >
+                      {fmtMoney(activeSimSummary.gross_final_capital)} (
+                      {activeSimSummary.gross_return_pct >= 0 ? "+" : ""}
+                      {activeSimSummary.gross_return_pct}%)
+                    </span>
+                  ) : (
+                    "—"
+                  )}
+                </div>
+                <div className="stat-sub">
+                  Gross P&amp;L:{" "}
+                  {activeSimSummary
+                    ? `${
+                        activeSimSummary.gross_profit >= 0 ? "+" : ""
+                      }${fmtMoney(activeSimSummary.gross_profit)}`
+                    : "—"}{" "}
+                  • Drag: {activeSimSummary?.tax_drag_pct ?? 0}%
+                </div>
+              </div>
+
+              <div className="stat-box">
+                <div className="stat-label">Total Taxes &amp; Broker Fees</div>
+                <div className="stat-value" style={{ color: "#fca5a5" }}>
+                  {activeSimSummary
+                    ? `-${fmtMoney(activeSimSummary.total_deductions)}`
+                    : "—"}
+                </div>
+                <div className="stat-sub">
+                  Tax: {fmtMoney(activeSimSummary?.total_tax_paid || 0)} • Comm:{" "}
+                  {fmtMoney(activeSimSummary?.total_commissions_paid || 0)} •
+                  Slip: {fmtMoney(activeSimSummary?.total_slippage_cost || 0)}
+                </div>
+              </div>
+
+              <div className="stat-box">
+                <div className="stat-label">Win Rate, Drawdown &amp; Sharpe</div>
+                <div className="stat-value">
+                  {activeSimSummary
+                    ? `${activeSimSummary.win_rate_pct} (${activeSimSummary.total_trades} trades)`
+                    : "—"}
+                </div>
+                <div className="stat-sub">
+                  Max DD: -{activeSimSummary?.max_drawdown_pct ?? 0}% • Sharpe:{" "}
+                  {activeSimSummary?.sharpe_ratio ?? "—"} • PF:{" "}
+                  {activeSimSummary?.profit_factor ?? "—"}
+                </div>
+              </div>
+            </div>
+
+            {/* 2. Interactive Gross vs. Net Equity Curve Chart */}
+            {simChartPaths && (
+              <div className="equity-chart-box">
+                <div className="equity-chart-header">
+                  <div>
+                    <strong>
+                      Equity Curve: {activeSimSummary?.model_name}
+                    </strong>{" "}
+                    <span className="muted">
+                      ({simChartPaths.startDate} → {simChartPaths.endDate} •{" "}
+                      {activeSimCurve.length} Days • Range:{" "}
+                      {fmtMoney(simChartPaths.minV)} ..{" "}
+                      {fmtMoney(simChartPaths.maxV)})
+                    </span>
+                    {simResponse?.is_partial && (
+                      <span
+                        style={{
+                          marginLeft: "0.55rem",
+                          padding: "0.12rem 0.45rem",
+                          borderRadius: "4px",
+                          background: "rgba(34, 197, 94, 0.18)",
+                          color: "#4ade80",
+                          fontSize: "0.72rem",
+                          fontWeight: 700,
+                        }}
+                      >
+                        ⚡ LIVE DAY {simResponse.trading_sessions} /{" "}
+                        {simResponse.total_trading_sessions ||
+                          simResponse.trading_sessions}{" "}
+                        ({simChartPaths.endDate})
+                      </span>
+                    )}
+                  </div>
+                  <div className="equity-legend">
+                    <span className="legend-item">
+                      <span
+                        className="legend-swatch"
+                        style={{ background: "#38bdf8" }}
+                      />
+                      Gross Equity (No Tax/Fees)
+                    </span>
+                    <span className="legend-item">
+                      <span
+                        className="legend-swatch"
+                        style={{ background: "#22c55e" }}
+                      />
+                      <strong>Net Equity (After Tax &amp; Fees)</strong>
+                    </span>
+                    <span className="legend-item">
+                      <span
+                        className="legend-swatch"
+                        style={{ background: "#94a3b8" }}
+                      />
+                      Buy &amp; Hold Benchmark (Net)
+                    </span>
+                  </div>
+                </div>
+                <svg
+                  viewBox={`0 0 ${simChartPaths.W} ${simChartPaths.H}`}
+                  style={{ width: "100%", height: "110px", display: "block" }}
+                >
+                  <polyline
+                    fill="none"
+                    stroke="#64748b"
+                    strokeWidth="1.5"
+                    strokeDasharray="4 3"
+                    points={simChartPaths.benchPoints}
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="#38bdf8"
+                    strokeWidth="1.8"
+                    points={simChartPaths.grossPoints}
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="#22c55e"
+                    strokeWidth="2.4"
+                    points={simChartPaths.netPoints}
+                  />
+                </svg>
+              </div>
+            )}
+
+            {/* 2.5 Sub-Tab 0: Day-by-Day Equity Progression (Every Single Simulated Day) */}
+            {simSubTab === "daily" && (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Day #</th>
+                      <th>Date</th>
+                      <th>Net Equity (After Tax &amp; Fees)</th>
+                      <th>Daily Net Change</th>
+                      <th>Net ROI %</th>
+                      <th>Gross Equity (Before Tax/Fees)</th>
+                      <th>Buy &amp; Hold Benchmark</th>
+                      <th>Cumulative Tax Paid</th>
+                      <th>Cumulative Broker Fees</th>
+                      <th>Drawdown %</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeSimCurve.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={10}
+                          className="muted"
+                          style={{ textAlign: "center", padding: "2rem" }}
+                        >
+                          Click &quot;Simulate Selected&quot; or &quot;Compare
+                          All 29 + B&amp;H&quot; to watch the chart and
+                          day-by-day progression generate live for every single
+                          simulated day.
+                        </td>
+                      </tr>
+                    ) : (
+                      activeSimCurve
+                        .filter((pt) => {
+                          if (!simSearchQuery.trim()) return true;
+                          return String(pt.date)
+                            .toLowerCase()
+                            .includes(simSearchQuery.trim().toLowerCase());
+                        })
+                        .map((pt, idx) => {
+                          const initCap = Number(
+                            simResponse?.initial_capital ||
+                              simInitialCapital ||
+                              10000
+                          );
+                          const netEq = Number(pt.net_equity ?? initCap);
+                          const grossEq = Number(pt.gross_equity ?? initCap);
+                          const benchEq = Number(
+                            pt.benchmark_equity ?? initCap
+                          );
+                          const prevNet =
+                            idx > 0
+                              ? Number(
+                                  activeSimCurve[idx - 1]?.net_equity ?? initCap
+                                )
+                              : initCap;
+                          const dailyDiff = netEq - prevNet;
+                          const dailyDiffPct =
+                            prevNet > 0 ? (dailyDiff / prevNet) * 100.0 : 0.0;
+                          const totalNetRoi =
+                            initCap > 0
+                              ? ((netEq - initCap) / initCap) * 100.0
+                              : 0.0;
+                          return (
+                            <tr key={`${pt.date}-${idx}`}>
+                              <td>
+                                <strong>Day {idx + 1}</strong>
+                              </td>
+                              <td>
+                                <strong>{pt.date}</strong>
+                              </td>
+                              <td
+                                className={
+                                  netEq >= initCap ? "dir-up" : "dir-down"
+                                }
+                              >
+                                <strong>{fmtMoney(netEq)}</strong>
+                              </td>
+                              <td
+                                className={
+                                  dailyDiff >= 0 ? "dir-up" : "dir-down"
+                                }
+                              >
+                                {dailyDiff >= 0 ? "+" : ""}
+                                {fmtMoney(dailyDiff)} (
+                                {dailyDiffPct >= 0 ? "+" : ""}
+                                {dailyDiffPct.toFixed(2)}%)
+                              </td>
+                              <td
+                                className={
+                                  totalNetRoi >= 0 ? "dir-up" : "dir-down"
+                                }
+                              >
+                                <strong>
+                                  {totalNetRoi >= 0 ? "+" : ""}
+                                  {totalNetRoi.toFixed(2)}%
+                                </strong>
+                              </td>
+                              <td>{fmtMoney(grossEq)}</td>
+                              <td className="muted">{fmtMoney(benchEq)}</td>
+                              <td>{fmtMoney(pt.cumulative_tax ?? 0)}</td>
+                              <td>{fmtMoney(pt.cumulative_fees ?? 0)}</td>
+                              <td style={{ color: "#fca5a5" }}>
+                                -{Number(pt.drawdown_pct ?? 0).toFixed(2)}%
+                              </td>
+                            </tr>
+                          );
+                        })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* 3. Sub-Tab A: Method Comparison Leaderboard */}
+            {simSubTab === "leaderboard" && (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "rank" ? "sorted-active" : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("rank")}
+                      >
+                        Rank{sortArrow(simLbSortCol, "rank", simLbSortAsc)}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "model_name" ? "sorted-active" : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("model_name")}
+                      >
+                        Method
+                        {sortArrow(simLbSortCol, "model_name", simLbSortAsc)}
+                      </th>
+                      <th>Type</th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "net_final_capital"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("net_final_capital")}
+                      >
+                        Net Final Capital
+                        {sortArrow(
+                          simLbSortCol,
+                          "net_final_capital",
+                          simLbSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "net_return_pct"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("net_return_pct")}
+                      >
+                        Net ROI %
+                        {sortArrow(
+                          simLbSortCol,
+                          "net_return_pct",
+                          simLbSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "gross_return_pct"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("gross_return_pct")}
+                      >
+                        Gross ROI %
+                        {sortArrow(
+                          simLbSortCol,
+                          "gross_return_pct",
+                          simLbSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "total_tax_paid"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("total_tax_paid")}
+                      >
+                        Taxes Paid
+                        {sortArrow(
+                          simLbSortCol,
+                          "total_tax_paid",
+                          simLbSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "total_commissions_paid"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() =>
+                          toggleSimLbSort("total_commissions_paid")
+                        }
+                      >
+                        Broker Fees
+                        {sortArrow(
+                          simLbSortCol,
+                          "total_commissions_paid",
+                          simLbSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "total_slippage_cost"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("total_slippage_cost")}
+                      >
+                        Slippage
+                        {sortArrow(
+                          simLbSortCol,
+                          "total_slippage_cost",
+                          simLbSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "total_deductions"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("total_deductions")}
+                      >
+                        Total Deductions
+                        {sortArrow(
+                          simLbSortCol,
+                          "total_deductions",
+                          simLbSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "total_trades"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("total_trades")}
+                      >
+                        Trades
+                        {sortArrow(simLbSortCol, "total_trades", simLbSortAsc)}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "win_rate" ? "sorted-active" : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("win_rate")}
+                      >
+                        Win Rate
+                        {sortArrow(simLbSortCol, "win_rate", simLbSortAsc)}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "max_drawdown_pct"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("max_drawdown_pct")}
+                      >
+                        Max DD
+                        {sortArrow(
+                          simLbSortCol,
+                          "max_drawdown_pct",
+                          simLbSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simLbSortCol === "sharpe_ratio"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimLbSort("sharpe_ratio")}
+                      >
+                        Sharpe
+                        {sortArrow(simLbSortCol, "sharpe_ratio", simLbSortAsc)}
+                      </th>
+                      <th>Inspect</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedSimLeaderboard.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={15}
+                          className="muted"
+                          style={{ textAlign: "center", padding: "2rem" }}
+                        >
+                          Configure your Capital, Tax Preset, and Broker Fees on
+                          the left and click &quot;Simulate Selected&quot; or
+                          &quot;Compare All 29 + B&amp;H&quot;.
+                        </td>
+                      </tr>
+                    ) : (
+                      sortedSimLeaderboard.map((r) => {
+                        const isSelected =
+                          r.model_key ===
+                          (activeSimSummary?.model_key || simActiveMethodKey);
+                        const netCls =
+                          r.net_return_pct >= 0 ? "dir-up" : "dir-down";
+                        const grossCls =
+                          r.gross_return_pct >= 0 ? "dir-up" : "dir-down";
+                        return (
+                          <tr
+                            key={r.model_key}
+                            className={`clickable-row ${
+                              isSelected ? "selected-row" : ""
+                            }`}
+                            onClick={() => setSimActiveMethodKey(r.model_key)}
+                            title={`Click to inspect ${r.model_name}'s equity curve, per-ticker breakdown, and trade ledger`}
+                          >
+                            <td>
+                              <strong>#{r.rank}</strong>
+                            </td>
+                            <td>
+                              <strong>{r.model_name}</strong>
+                            </td>
+                            <td>
+                              <span
+                                className={`type-pill ${
+                                  r.model_type === "regression"
+                                    ? "type-reg"
+                                    : "type-clf"
+                                }`}
+                              >
+                                {r.model_type === "regression"
+                                  ? "REG"
+                                  : r.model_type === "classification"
+                                  ? "CLF"
+                                  : "B&H"}
+                              </span>
+                            </td>
+                            <td className={netCls}>
+                              <strong>{fmtMoney(r.net_final_capital)}</strong>
+                            </td>
+                            <td className={netCls}>
+                              <strong>
+                                {r.net_return_pct >= 0 ? "+" : ""}
+                                {r.net_return_pct}%
+                              </strong>
+                            </td>
+                            <td className={grossCls}>
+                              {r.gross_return_pct >= 0 ? "+" : ""}
+                              {r.gross_return_pct}%
+                            </td>
+                            <td>{fmtMoney(r.total_tax_paid)}</td>
+                            <td>{fmtMoney(r.total_commissions_paid)}</td>
+                            <td>{fmtMoney(r.total_slippage_cost)}</td>
+                            <td style={{ color: "#fca5a5" }}>
+                              -{fmtMoney(r.total_deductions)}
+                            </td>
+                            <td>{r.total_trades}</td>
+                            <td>{r.win_rate_pct}</td>
+                            <td>-{r.max_drawdown_pct}%</td>
+                            <td>{r.sharpe_ratio}</td>
+                            <td
+                              onClick={(e) => e.stopPropagation()}
+                              style={{ whiteSpace: "nowrap" }}
+                            >
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                style={{
+                                  padding: "0.15rem 0.42rem",
+                                  fontSize: "0.69rem",
+                                }}
+                                onClick={() => {
+                                  setSimActiveMethodKey(r.model_key);
+                                  setSimSubTab("trades");
+                                }}
+                                title={`Open the trade ledger for ${r.model_name}`}
+                              >
+                                Trades ({r.total_trades})
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* 4. Sub-Tab B: Per-Ticker Performance Breakdown */}
+            {simSubTab === "tickers" && (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "ticker" ? "sorted-active" : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("ticker")}
+                      >
+                        Ticker
+                        {sortArrow(
+                          simTickerSortCol,
+                          "ticker",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "stock_id"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("stock_id")}
+                      >
+                        ID
+                        {sortArrow(
+                          simTickerSortCol,
+                          "stock_id",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "trades_count"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("trades_count")}
+                      >
+                        Trades
+                        {sortArrow(
+                          simTickerSortCol,
+                          "trades_count",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "win_rate"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("win_rate")}
+                      >
+                        Win Rate
+                        {sortArrow(
+                          simTickerSortCol,
+                          "win_rate",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "gross_pnl"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("gross_pnl")}
+                      >
+                        Gross P&amp;L
+                        {sortArrow(
+                          simTickerSortCol,
+                          "gross_pnl",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "tax_paid"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("tax_paid")}
+                      >
+                        Tax Paid
+                        {sortArrow(
+                          simTickerSortCol,
+                          "tax_paid",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "commissions_paid"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("commissions_paid")}
+                      >
+                        Broker Fees
+                        {sortArrow(
+                          simTickerSortCol,
+                          "commissions_paid",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "slippage_cost"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("slippage_cost")}
+                      >
+                        Slippage
+                        {sortArrow(
+                          simTickerSortCol,
+                          "slippage_cost",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "total_deductions"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("total_deductions")}
+                      >
+                        Total Deductions
+                        {sortArrow(
+                          simTickerSortCol,
+                          "total_deductions",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTickerSortCol === "net_pnl" ? "sorted-active" : ""
+                        }`}
+                        onClick={() => toggleSimTickerSort("net_pnl")}
+                      >
+                        Net P&amp;L
+                        {sortArrow(
+                          simTickerSortCol,
+                          "net_pnl",
+                          simTickerSortAsc
+                        )}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedSimTickers.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={10}
+                          className="muted"
+                          style={{ textAlign: "center", padding: "2rem" }}
+                        >
+                          No trades executed for this method under the active
+                          entry criteria.
+                        </td>
+                      </tr>
+                    ) : (
+                      sortedSimTickers.map((t) => {
+                        const netCls = t.net_pnl >= 0 ? "dir-up" : "dir-down";
+                        const grossCls =
+                          t.gross_pnl >= 0 ? "dir-up" : "dir-down";
+                        return (
+                          <tr key={t.stock_id}>
+                            <td>
+                              <strong>{t.ticker}</strong>
+                            </td>
+                            <td>#{t.stock_id}</td>
+                            <td>
+                              {t.trades_count} ({t.winning_trades}W /{" "}
+                              {t.losing_trades}L)
+                            </td>
+                            <td>{t.win_rate_pct}</td>
+                            <td className={grossCls}>
+                              {t.gross_pnl >= 0 ? "+" : ""}
+                              {fmtMoney(t.gross_pnl)}
+                            </td>
+                            <td>{fmtMoney(t.tax_paid)}</td>
+                            <td>{fmtMoney(t.commissions_paid)}</td>
+                            <td>{fmtMoney(t.slippage_cost)}</td>
+                            <td style={{ color: "#fca5a5" }}>
+                              -{fmtMoney(t.total_deductions)}
+                            </td>
+                            <td className={netCls}>
+                              <strong>
+                                {t.net_pnl >= 0 ? "+" : ""}
+                                {fmtMoney(t.net_pnl)}
+                              </strong>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {/* 5. Sub-Tab C: Chronological Trade Ledger */}
+            {simSubTab === "trades" && (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th
+                        className={`sortable-th ${
+                          simTradeSortCol === "trade_id" ? "sorted-active" : ""
+                        }`}
+                        onClick={() => toggleSimTradeSort("trade_id")}
+                      >
+                        #{sortArrow(simTradeSortCol, "trade_id", simTradeSortAsc)}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTradeSortCol === "ticker" ? "sorted-active" : ""
+                        }`}
+                        onClick={() => toggleSimTradeSort("ticker")}
+                      >
+                        Ticker
+                        {sortArrow(simTradeSortCol, "ticker", simTradeSortAsc)}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTradeSortCol === "entry_date"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTradeSort("entry_date")}
+                      >
+                        Entry → Exit
+                        {sortArrow(
+                          simTradeSortCol,
+                          "entry_date",
+                          simTradeSortAsc
+                        )}
+                      </th>
+                      <th>Entry / Exit Price</th>
+                      <th
+                        className={`sortable-th ${
+                          simTradeSortCol === "predicted_price"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTradeSort("predicted_price")}
+                      >
+                        Pred Price (Ret)
+                        {sortArrow(
+                          simTradeSortCol,
+                          "predicted_price",
+                          simTradeSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTradeSortCol === "gross_pnl"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTradeSort("gross_pnl")}
+                      >
+                        Gross P&amp;L
+                        {sortArrow(
+                          simTradeSortCol,
+                          "gross_pnl",
+                          simTradeSortAsc
+                        )}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTradeSortCol === "commission_cost"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTradeSort("commission_cost")}
+                      >
+                        Broker Fee
+                        {sortArrow(
+                          simTradeSortCol,
+                          "commission_cost",
+                          simTradeSortAsc
+                        )}
+                      </th>
+                      <th>Slip + FX</th>
+                      <th
+                        className={`sortable-th ${
+                          simTradeSortCol === "tax_paid" ? "sorted-active" : ""
+                        }`}
+                        onClick={() => toggleSimTradeSort("tax_paid")}
+                      >
+                        Tax Paid
+                        {sortArrow(simTradeSortCol, "tax_paid", simTradeSortAsc)}
+                      </th>
+                      <th
+                        className={`sortable-th ${
+                          simTradeSortCol === "net_pnl" ? "sorted-active" : ""
+                        }`}
+                        onClick={() => toggleSimTradeSort("net_pnl")}
+                      >
+                        Net P&amp;L
+                        {sortArrow(simTradeSortCol, "net_pnl", simTradeSortAsc)}
+                      </th>
+                      <th>Reason</th>
+                      <th
+                        className={`sortable-th ${
+                          simTradeSortCol === "net_capital_after"
+                            ? "sorted-active"
+                            : ""
+                        }`}
+                        onClick={() => toggleSimTradeSort("net_capital_after")}
+                      >
+                        Net Equity
+                        {sortArrow(
+                          simTradeSortCol,
+                          "net_capital_after",
+                          simTradeSortAsc
+                        )}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sortedSimTrades.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={12}
+                          className="muted"
+                          style={{ textAlign: "center", padding: "2rem" }}
+                        >
+                          No trades recorded for this method.
+                        </td>
+                      </tr>
+                    ) : (
+                      sortedSimTrades.map((tr) => {
+                        const netCls = tr.net_pnl >= 0 ? "dir-up" : "dir-down";
+                        const grossCls =
+                          tr.gross_pnl >= 0 ? "dir-up" : "dir-down";
+                        return (
+                          <tr key={tr.trade_id}>
+                            <td>#{tr.trade_id}</td>
+                            <td>
+                              <strong>{tr.ticker}</strong>
+                            </td>
+                            <td style={{ whiteSpace: "nowrap" }}>
+                              {tr.entry_date} → {tr.exit_date}
+                            </td>
+                            <td style={{ whiteSpace: "nowrap" }}>
+                              {Number(tr.entry_price).toFixed(2)} →{" "}
+                              <strong>{Number(tr.exit_price).toFixed(2)}</strong>
+                            </td>
+                            <td>
+                              <strong>
+                                {tr.predicted_price
+                                  ? Number(tr.predicted_price).toFixed(2)
+                                  : "—"}
+                              </strong>{" "}
+                              <span className="muted">
+                                ({tr.predicted_return_pct})
+                              </span>
+                            </td>
+                            <td className={grossCls}>
+                              {tr.gross_pnl >= 0 ? "+" : ""}
+                              {fmtMoney(tr.gross_pnl)} (
+                              {tr.actual_gross_return_pct})
+                            </td>
+                            <td>{fmtMoney(tr.commission_cost)}</td>
+                            <td>
+                              {fmtMoney(
+                                (tr.slippage_cost || 0) + (tr.fx_cost || 0)
+                              )}
+                            </td>
+                            <td>{fmtMoney(tr.tax_paid)}</td>
+                            <td className={netCls}>
+                              <strong>
+                                {tr.net_pnl >= 0 ? "+" : ""}
+                                {fmtMoney(tr.net_pnl)} ({tr.net_return_pct})
+                              </strong>
+                            </td>
+                            <td>{tr.exit_reason}</td>
+                            <td>
+                              <strong>{fmtMoney(tr.net_capital_after)}</strong>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

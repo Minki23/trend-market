@@ -1,7 +1,9 @@
+import http from "http";
+import https from "https";
 import { NextRequest, NextResponse } from "next/server";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
+export const maxDuration = 86400;
 
 function getBackendBaseUrl(): string {
   return (
@@ -9,6 +11,58 @@ function getBackendBaseUrl(): string {
     process.env.NEXT_PUBLIC_API_URL ||
     "http://data-collection-service:8080"
   ).replace(/\/$/, "");
+}
+
+function requestWithoutTimeout(
+  urlStr: string,
+  method: string,
+  headers: Record<string, string>,
+  bodyText?: string
+): Promise<{ status: number; contentType: string; body: string }> {
+  return new Promise((resolve, reject) => {
+    const parsedUrl = new URL(urlStr);
+    const isHttps = parsedUrl.protocol === "https:";
+    const transport = isHttps ? https : http;
+
+    const reqHeaders: Record<string, string | number> = { ...headers };
+    if (bodyText) {
+      reqHeaders["Content-Length"] = Buffer.byteLength(bodyText, "utf-8");
+    }
+
+    const req = transport.request(
+      parsedUrl,
+      {
+        method,
+        headers: reqHeaders,
+        timeout: 0,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk) => {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        res.on("end", () => {
+          const fullBody = Buffer.concat(chunks).toString("utf-8");
+          const ct =
+            (res.headers["content-type"] as string) ||
+            "application/json; charset=utf-8";
+          resolve({
+            status: res.statusCode || 200,
+            contentType: ct,
+            body: fullBody,
+          });
+        });
+      }
+    );
+
+    req.setTimeout(0);
+    req.on("error", (err) => reject(err));
+
+    if (bodyText) {
+      req.write(bodyText, "utf-8");
+    }
+    req.end();
+  });
 }
 
 async function proxyRequest(
@@ -27,27 +81,25 @@ async function proxyRequest(
       headers["Content-Type"] = contentType;
     }
 
-    const init: RequestInit = {
-      method: req.method,
-      headers,
-      cache: "no-store",
-    };
-
+    let bodyText: string | undefined;
     if (req.method !== "GET" && req.method !== "HEAD") {
-      const bodyText = await req.text();
-      if (bodyText) {
-        init.body = bodyText;
+      const raw = await req.text();
+      if (raw) {
+        bodyText = raw;
       }
     }
 
-    const resp = await fetch(targetUrl, init);
-    const respText = await resp.text();
+    const resp = await requestWithoutTimeout(
+      targetUrl,
+      req.method,
+      headers,
+      bodyText
+    );
 
-    return new NextResponse(respText, {
+    return new NextResponse(resp.body, {
       status: resp.status,
       headers: {
-        "Content-Type":
-          resp.headers.get("content-type") || "application/json; charset=utf-8",
+        "Content-Type": resp.contentType,
       },
     });
   } catch (err: any) {
