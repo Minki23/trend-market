@@ -48,6 +48,9 @@ public class ModelRequestDTO {
     @JsonProperty("max_stocks")
     private Integer maxStocks;
 
+    @JsonProperty("xtb_only")
+    private Boolean xtbOnly;
+
     private Boolean persist;
 
     private Boolean tune;

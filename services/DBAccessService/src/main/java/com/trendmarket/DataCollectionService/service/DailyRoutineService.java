@@ -168,6 +168,7 @@ public class DailyRoutineService {
                 .ticker(req.getTicker())
                 .tickers(req.getTickers())
                 .maxStocks(req.getMaxStocks())
+                .xtbOnly(req.getXtbOnly() != null ? req.getXtbOnly() : true)
                 .model(modelChoice)
                 .models(req.getModels())
                 .horizons(horizons)

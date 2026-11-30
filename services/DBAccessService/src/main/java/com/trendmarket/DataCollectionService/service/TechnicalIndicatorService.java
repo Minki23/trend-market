@@ -87,6 +87,19 @@ public class TechnicalIndicatorService {
                 .orElse(null);
     }
 
+    public Map<String, LocalDateTime> getLatestIndicatorDatetimesPerTicker() {
+        Map<String, LocalDateTime> latestByTicker = new LinkedHashMap<>();
+        java.util.List<Object[]> rows = indicatorRepository.findLatestDatetimePerTicker();
+        if (rows != null) {
+            for (Object[] row : rows) {
+                if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                    latestByTicker.put(row[0].toString().trim(), (LocalDateTime) row[1]);
+                }
+            }
+        }
+        return latestByTicker;
+    }
+
     @Transactional
     public void saveResult(String payload) {
         long startedAt = System.nanoTime();

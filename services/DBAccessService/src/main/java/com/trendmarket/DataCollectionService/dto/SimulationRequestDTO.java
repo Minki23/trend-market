@@ -34,6 +34,9 @@ public class SimulationRequestDTO {
     @JsonProperty("max_stocks")
     private Integer maxStocks;
 
+    @JsonProperty("xtb_only")
+    private Boolean xtbOnly;
+
     private String model;
 
     private List<String> models;
@@ -62,6 +65,9 @@ public class SimulationRequestDTO {
 
     @JsonProperty("filter_unprofitable_after_fees")
     private Boolean filterUnprofitableAfterFees;
+
+    @JsonProperty("allow_short")
+    private Boolean allowShort;
 
     @JsonProperty("top_k")
     private Integer topK;

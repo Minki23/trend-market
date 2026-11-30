@@ -142,4 +142,20 @@ class TechnicalIndicatorServiceTest {
         assertEquals(1, service.awaitBatch("TEST", pending));
         verify(indicatorRepository, times(1)).save(any(TechnicalIndicator.class));
     }
+
+    @Test
+    void returnsLatestIndicatorDatetimesMapAcrossAllTickers() {
+        LocalDateTime dt1 = LocalDateTime.of(2026, 11, 27, 0, 0);
+        LocalDateTime dt2 = LocalDateTime.of(2026, 11, 28, 0, 0);
+        when(indicatorRepository.findLatestDatetimePerTicker())
+                .thenReturn(List.of(
+                        new Object[]{"AAPL", dt1},
+                        new Object[]{"SNOW", dt2}
+                ));
+
+        var map = service.getLatestIndicatorDatetimesPerTicker();
+        assertEquals(2, map.size());
+        assertEquals(dt1, map.get("AAPL"));
+        assertEquals(dt2, map.get("SNOW"));
+    }
 }

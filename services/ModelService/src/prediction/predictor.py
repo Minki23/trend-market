@@ -14,6 +14,7 @@ warnings.filterwarnings("ignore", category=ConvergenceWarning)
 
 from src.config.settings import Settings, load_settings, logger
 from src.data.loader import DataLoader
+from src.data.xtb_universe import enrich_company_name_from_xtb, filter_dataframe_to_xtb_universe
 from src.dataset.builder import DatasetBuilder, get_feature_columns
 from src.features.classification import (
     assign_categories,
@@ -489,6 +490,7 @@ class MultiModelComparator:
         include_metrics: bool = True,
         fit_missing_on_the_fly: bool = True,
         progress_callback: Optional[Any] = None,
+        xtb_only: bool = True,
     ) -> Dict[str, Any]:
         """Run one, several, or ALL prediction methods across one or multiple horizons (default [1, 2])
         on `raw_history_df`, returning per-stock predictions, consensus summary, and model leaderboard metrics.
@@ -499,6 +501,8 @@ class MultiModelComparator:
         eff_t = normalize_thresholds(thresholds if thresholds is not None else self.settings.classification.thresholds)
         cat_descriptions = describe_all_categories(eff_t)
 
+        if xtb_only:
+            raw_history_df = filter_dataframe_to_xtb_universe(raw_history_df, exclude_close_only=True)
         if raw_history_df.empty:
             return {
                 "horizons": eff_horizons,
@@ -861,6 +865,7 @@ class MultiModelComparator:
         loader: Optional[DataLoader] = None,
         lookback_days: int = 180,
         progress_callback: Optional[Any] = None,
+        xtb_only: bool = True,
     ) -> Dict[str, Any]:
         """Load recent history from PostgreSQL for `stock_ids` (or ALL valid stocks when `stock_ids` is None)
         and execute single-model or all-models comparison.
@@ -869,43 +874,46 @@ class MultiModelComparator:
         data_loader = loader or DataLoader(settings=self.settings)
         try:
             if progress_callback is not None:
+                scope_label = "XTB tradable stocks" if xtb_only else "ALL database stocks"
                 progress_callback(
                     3,
-                    f"Loading historical prices and indicators from PostgreSQL for {'ALL valid stocks' if not stock_ids else f'stock_ids={stock_ids}'}...",
-                )
-            if not stock_ids:
-                min_needed = max(self.settings.features.lookback + 15, 35)
-                stock_ids = data_loader.get_available_stock_ids(
-                    start_date=None,
-                    min_rows=min_needed,
-                    limit=max_stocks if (max_stocks is not None and int(max_stocks) > 0) else None,
+                    f"Loading historical prices and indicators from PostgreSQL for {scope_label if not stock_ids else f'stock_ids={stock_ids}'}...",
                 )
             raw_df = data_loader.load_latest_stock_history(
-                stock_ids=[int(s) for s in stock_ids],
-                lookback_days=max(lookback_days, self.settings.features.lookback * 4),
+                stock_ids=[int(s) for s in stock_ids] if stock_ids else None,
+                lookback_days=max(lookback_days, self.settings.features.lookback * 3),
                 fallback_limit=max_stocks if (max_stocks is not None and int(max_stocks) > 0) else None,
+                xtb_only=xtb_only,
             )
             if raw_df.empty:
                 raise ValueError(f"No historical data found in PostgreSQL for stock_ids={list(stock_ids or [])}")
 
-            # Enrich raw_df with ticker and company name from the stocks table so every stock entry has human-readable metadata
-            try:
-                from sqlalchemy import text as sql_text
+            ticker_map: Dict[int, str] = {}
+            name_map: Dict[int, str] = {}
+            if "ticker" in raw_df.columns and "name" in raw_df.columns:
+                meta_dedup = raw_df[["stock_id", "ticker", "name"]].drop_duplicates(subset=["stock_id"])
+                for rec in meta_dedup.to_dict(orient="records"):
+                    sid_k = int(rec["stock_id"])
+                    ticker_map[sid_k] = str(rec["ticker"])
+                    name_map[sid_k] = str(rec["name"])
+            else:
+                try:
+                    from sqlalchemy import text as sql_text
 
-                unique_sids = [int(x) for x in raw_df["stock_id"].unique().tolist()]
-                with data_loader.db.connection() as conn:
-                    meta_rows = conn.execute(
-                        sql_text(
-                            "SELECT stock_id, ticker, COALESCE(short_name, long_name, ticker) AS name FROM stocks WHERE stock_id = ANY(:sids)"
-                        ),
-                        {"sids": unique_sids},
-                    ).fetchall()
-                ticker_map = {int(r[0]): str(r[1]) for r in meta_rows}
-                name_map = {int(r[0]): str(r[2]) for r in meta_rows}
-                raw_df["ticker"] = raw_df["stock_id"].map(lambda s: ticker_map.get(int(s), f"ID#{int(s)}"))
-                raw_df["name"] = raw_df["stock_id"].map(lambda s: name_map.get(int(s), f"ID#{int(s)}"))
-            except Exception:
-                pass
+                    unique_sids = [int(x) for x in raw_df["stock_id"].unique().tolist()]
+                    with data_loader.db.connection() as conn:
+                        meta_rows = conn.execute(
+                            sql_text(
+                                "SELECT stock_id, ticker, COALESCE(short_name, long_name, ticker) AS name FROM stocks WHERE stock_id = ANY(:sids)"
+                            ),
+                            {"sids": unique_sids},
+                        ).fetchall()
+                    ticker_map = {int(r[0]): str(r[1]) for r in meta_rows}
+                    name_map = {int(r[0]): str(r[2]) for r in meta_rows}
+                    raw_df["ticker"] = raw_df["stock_id"].map(lambda s: ticker_map.get(int(s), f"ID#{int(s)}"))
+                    raw_df["name"] = raw_df["stock_id"].map(lambda s: name_map.get(int(s), f"ID#{int(s)}"))
+                except Exception:
+                    pass
 
             res = self.predict_and_compare_from_dataframe(
                 raw_history_df=raw_df,
@@ -915,12 +923,13 @@ class MultiModelComparator:
                 include_metrics=include_metrics,
                 fit_missing_on_the_fly=fit_missing_on_the_fly,
                 progress_callback=progress_callback,
+                xtb_only=xtb_only,
             )
             # Ensure ticker and name are attached to each stock item even if process_dataframe dropped non-feature strings
             try:
                 for st in res.get("stocks", []):
                     sid_int = int(st["stock_id"])
-                    if "ticker_map" in locals():
+                    if ticker_map:
                         st["ticker"] = ticker_map.get(sid_int, st.get("ticker", f"ID#{sid_int}"))
                         st["name"] = name_map.get(sid_int, st.get("name", st["ticker"]))
             except Exception:

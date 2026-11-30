@@ -222,18 +222,36 @@ public class PriceService {
 		int recordCount = 0;
 		Map<String, PendingIndicatorBatch> pendingBatches = new LinkedHashMap<>();
 		try {
-			List<String> tickers = priceRepository.findDistinctTickers();
+			Map<String, LocalDateTime> latestPriceDtMap = new LinkedHashMap<>();
+			List<Object[]> priceMaxRows = priceRepository.findLatestDateTimePerTicker();
+			if (priceMaxRows != null) {
+				for (Object[] row : priceMaxRows) {
+					if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+						latestPriceDtMap.put(row[0].toString().trim(), (LocalDateTime) row[1]);
+					}
+				}
+			}
+			Map<String, LocalDateTime> latestIndDtMap = technicalIndicatorService.getLatestIndicatorDatetimesPerTicker();
+			List<String> tickers = !latestPriceDtMap.isEmpty()
+					? new ArrayList<>(latestPriceDtMap.keySet())
+					: priceRepository.findDistinctTickers();
 			logger.info(String.format("Indicator ticker batches found: count=%d, batchSize=%d",
 					tickers.size(), indicatorBatchSize));
 			for (String ticker : tickers) {
 				long tickerStartedAt = System.nanoTime();
 				try {
+					LocalDateTime maxPriceDt = latestPriceDtMap.get(ticker);
+					LocalDateTime latestIndicatorDatetime = latestIndDtMap.containsKey(ticker)
+							? latestIndDtMap.get(ticker)
+							: technicalIndicatorService.getLatestIndicatorDatetime(ticker);
+					if (maxPriceDt != null && latestIndicatorDatetime != null && !maxPriceDt.isAfter(latestIndicatorDatetime)) {
+						skippedTickers++;
+						continue;
+					}
 					logger.info(String.format("Loading indicator batch: ticker=%s", ticker));
 					List<StockPrice> allStockPrices = priceRepository.findByStock_TickerOrderByDateTimeAsc(ticker);
 					logger.info(String.format("Indicator batch loaded: ticker=%s, records=%d",
 							ticker, allStockPrices.size()));
-					LocalDateTime latestIndicatorDatetime =
-							technicalIndicatorService.getLatestIndicatorDatetime(ticker);
 					int existingRecordCount = 0;
 					int newRecordCount = allStockPrices.size();
 					if (latestIndicatorDatetime != null) {

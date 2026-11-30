@@ -239,3 +239,234 @@ def test_simulation_streams_day_by_day_partial_snapshots() -> None:
     assert len(snapshots[0][2]["equity_curves_by_method"]["ridge"]) == 1
     assert len(snapshots[-1][2]["equity_curves_by_method"]["ridge"]) == total_days
     assert snapshots[-1][0] == 99
+
+
+def test_simulation_filters_to_xtb_tradable_stocks() -> None:
+    """Verify that MarketSimulator filters out non-XTB tickers and enriches XTB company names."""
+    df = _make_synthetic_ohlcv(n_stocks=3, n_days=85)
+    # Stock 1 = AAPL (on XTB), Stock 2 = SNOW (on XTB), Stock 3 = NON_XTB_FAKE_STOCK (not on XTB)
+    ticker_map = {1: "AAPL", 2: "SNOW", 3: "NON_XTB_FAKE_STOCK"}
+    df["ticker"] = df["stock_id"].map(ticker_map)
+    df["name"] = "\\N"
+
+    sim = MarketSimulator(settings=load_settings())
+    res = sim.run_simulation_from_dataframe(
+        raw_df=df,
+        model_keys=["ridge"],
+        horizon=2,
+        initial_capital=10000.0,
+        simulation_days=20,
+        min_predicted_return_pct=-5.0,
+        min_predicted_category=1,
+    )
+
+    assert res["stocks_evaluated"] == 2
+    evaluated_tickers = {t["ticker"] for t in res["per_ticker_by_method"]["buy_and_hold"]}
+    assert "NON_XTB_FAKE_STOCK" not in evaluated_tickers
+    assert evaluated_tickers.issubset({"AAPL", "SNOW"})
+
+
+def test_end_of_simulation_tax_whole_share_noop_and_fee_filter() -> None:
+    """Verify end_of_simulation deferred tax settlement, FX & fixed fees, whole-share rounding when
+    allocated capital cannot afford 1 share, and pre-trade fee profitability estimation.
+    """
+    cfg = DeductionConfig(
+        preset="foreign_fx_broker",
+        tax_rate_pct=19.0,
+        tax_mode="end_of_simulation",
+        commission_pct=0.20,
+        min_commission=3.0,
+        slippage_pct=0.05,
+        fx_fee_pct=0.50,
+        fixed_fee_per_trade=2.0,
+    )
+    ledger = TaxAndFeeLedger(cfg)
+
+    # 1. Whole-share rounding when allocated capital (50 PLN) < 1 share price (200 PLN) -> 0 shares, 0 fees
+    noop = ledger.execute_round_trip(allocated_capital=50.0, entry_price=200.0, exit_price=220.0, round_whole_shares=True)
+    assert noop.shares == 0.0
+    assert noop.allocated_capital == 0.0
+    assert noop.total_commission == 0.0
+    assert noop.net_pnl == 0.0
+
+    # 2. Whole-share round trip with 1050 PLN at 100 PLN/share -> buys 10 whole shares, tax deferred until end_of_simulation
+    t1 = ledger.execute_round_trip(allocated_capital=1050.0, entry_price=100.0, exit_price=115.0, round_whole_shares=True)
+    assert t1.shares == 10.0
+    assert t1.total_fx_cost > 0.0
+    assert t1.fixed_fee_cost == 2.0
+    assert t1.pre_tax_net_pnl > 0.0
+    assert t1.tax_paid == 0.0  # Deferred until end_of_simulation
+
+    settled_tax = ledger.settle_end_of_simulation_tax()
+    assert settled_tax == pytest.approx(t1.pre_tax_net_pnl * 0.19, rel=1e-3)
+    assert ledger.total_tax_paid == pytest.approx(settled_tax, rel=1e-3)
+
+    # 3. Pre-trade fee profitability estimation: +0.05% expected return on 1000 PLN is unprofitable after 0.20% + 0.50% FX + 2.0 fixed fee
+    shares_unprof, exp_net_unprof = ledger.estimate_expected_pre_tax_net_pnl(
+        allocated_capital=1000.0,
+        entry_price=100.0,
+        expected_return=0.0005,
+        round_whole_shares=True,
+    )
+    assert shares_unprof > 0
+    assert exp_net_unprof < 0.0
+
+    # +8.0% expected return is clearly profitable after fees
+    shares_prof, exp_net_prof = ledger.estimate_expected_pre_tax_net_pnl(
+        allocated_capital=1000.0,
+        entry_price=100.0,
+        expected_return=0.08,
+        round_whole_shares=True,
+    )
+    assert shares_prof > 0
+    assert exp_net_prof > 40.0
+
+
+def test_stop_loss_take_profit_and_every_day_curve_expansion() -> None:
+    """Verify _resolve_stop_take_exit triggers stop-loss and take-profit accurately,
+    and _expand_curve_to_all_dates interpolates multi-day horizons so every day is on the chart.
+    """
+    # 1. Stop-Loss triggered (-3.0% on entry 100 -> 97.0 when forward low is 95.5)
+    sl_p, sl_reason = MarketSimulator._resolve_stop_take_exit(
+        entry_price=100.0,
+        raw_exit_price=102.0,
+        fwd_min_low=95.5,
+        fwd_max_high=103.0,
+        stop_loss_pct=3.0,
+        take_profit_pct=5.0,
+        horizon=3,
+    )
+    assert sl_p == pytest.approx(97.0)
+    assert "Stop-Loss" in sl_reason
+
+    # 2. Take-Profit triggered (+5.0% on entry 100 -> 105.0 when forward low is 99.0 and forward high is 106.5)
+    tp_p, tp_reason = MarketSimulator._resolve_stop_take_exit(
+        entry_price=100.0,
+        raw_exit_price=102.0,
+        fwd_min_low=99.0,
+        fwd_max_high=106.5,
+        stop_loss_pct=3.0,
+        take_profit_pct=5.0,
+        horizon=3,
+    )
+    assert tp_p == pytest.approx(105.0)
+    assert "Take-Profit" in tp_reason
+
+    # 3. Normal horizon exit when neither SL nor TP is hit
+    h_p, h_reason = MarketSimulator._resolve_stop_take_exit(
+        entry_price=100.0,
+        raw_exit_price=101.8,
+        fwd_min_low=98.5,
+        fwd_max_high=102.5,
+        stop_loss_pct=3.0,
+        take_profit_pct=5.0,
+        horizon=3,
+    )
+    assert h_p == pytest.approx(101.8)
+    assert h_reason == "Horizon 3d"
+
+    # 4. 5-day horizon simulation still produces an equity curve point for EVERY single day in the simulation window
+    df = _make_synthetic_ohlcv(n_stocks=3, n_days=90)
+    sim = MarketSimulator(settings=load_settings())
+    res = sim.run_simulation_from_dataframe(
+        raw_df=df,
+        model_keys=["momentum_baseline"],
+        horizon=5,
+        initial_capital=10000.0,
+        simulation_days=25,
+        stop_loss_pct=2.5,
+        take_profit_pct=4.5,
+        min_predicted_return_pct=-5.0,
+        min_predicted_category=1,
+    )
+    assert len(res["equity_curves_by_method"]["momentum_baseline"]) == res["trading_sessions"]
+    assert len(res["equity_curves_by_method"]["buy_and_hold"]) == res["trading_sessions"]
+
+
+def test_short_selling_execution_stop_loss_and_backtest() -> None:
+    """Verify short selling (`allow_short=True`) profits when prices fall, applies short SL/TP
+    correctly, estimates short fee profitability, and emits `side='SHORT'` trades in the ledger.
+    """
+    cfg = DeductionConfig(
+        preset="gpw_standard",
+        tax_rate_pct=19.0,
+        tax_mode="loss_offset",
+        commission_pct=0.19,
+        min_commission=3.0,
+        slippage_pct=0.05,
+    )
+    ledger = TaxAndFeeLedger(cfg)
+
+    # 1. Short trade fee estimation: -8.0% expected price drop is profitable for a SHORT (direction=-1)
+    sh_shares, sh_exp_net = ledger.estimate_expected_pre_tax_net_pnl(
+        allocated_capital=2000.0,
+        entry_price=100.0,
+        expected_return=-0.08,
+        round_whole_shares=True,
+        direction=-1,
+    )
+    assert sh_shares >= 19.0
+    assert sh_exp_net > 100.0
+
+    # 2. Execute SHORT round-trip: entry at 100.0 -> exit at 90.0 (+11.11% gross short gain)
+    short_bd = ledger.execute_round_trip(
+        allocated_capital=2000.0,
+        entry_price=100.0,
+        exit_price=90.0,
+        direction=-1,
+        round_whole_shares=True,
+    )
+    assert short_bd.shares > 0
+    assert short_bd.gross_pnl > 150.0
+    assert short_bd.net_pnl > 100.0
+
+    # 3. Short Stop-Loss (upward spike to 104.0 hits +3.0% short SL at 103.0) & Short Take-Profit (drop to 93.0 hits -5.0% short TP at 95.0)
+    short_sl_p, short_sl_reason = MarketSimulator._resolve_stop_take_exit(
+        entry_price=100.0,
+        raw_exit_price=98.0,
+        fwd_min_low=97.0,
+        fwd_max_high=104.0,
+        stop_loss_pct=3.0,
+        take_profit_pct=5.0,
+        horizon=2,
+        direction=-1,
+    )
+    assert short_sl_p == pytest.approx(103.0)
+    assert "Short Stop-Loss" in short_sl_reason
+
+    short_tp_p, short_tp_reason = MarketSimulator._resolve_stop_take_exit(
+        entry_price=100.0,
+        raw_exit_price=98.0,
+        fwd_min_low=93.0,
+        fwd_max_high=101.0,
+        stop_loss_pct=3.0,
+        take_profit_pct=5.0,
+        horizon=2,
+        direction=-1,
+    )
+    assert short_tp_p == pytest.approx(95.0)
+    assert "Short Take-Profit" in short_tp_reason
+
+    # 4. Full simulation with allow_short=True executes both LONG and SHORT trades
+    df = _make_synthetic_ohlcv(n_stocks=4, n_days=100)
+    sim = MarketSimulator(settings=load_settings())
+    res = sim.run_simulation_from_dataframe(
+        raw_df=df,
+        model_keys=["momentum_baseline", "mean_reversion_baseline"],
+        horizon=2,
+        initial_capital=10000.0,
+        simulation_days=30,
+        allow_short=True,
+        min_predicted_return_pct=0.0,
+        min_predicted_category=1,
+        filter_unprofitable_after_fees=False,
+    )
+    assert res["allow_short"] is True
+    all_trades = (
+        res["trades_by_method"]["momentum_baseline"]
+        + res["trades_by_method"]["mean_reversion_baseline"]
+    )
+    assert len(all_trades) > 0
+    sides = {t["side"] for t in all_trades}
+    assert "SHORT" in sides
+    assert "LONG" in sides

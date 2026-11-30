@@ -219,6 +219,7 @@ class SimulationMqttWorker:
         min_cat = int(req["min_predicted_category"]) if req.get("min_predicted_category") is not None else 1
         stop_loss = float(req["stop_loss_pct"]) if (req.get("stop_loss_pct") is not None and float(req["stop_loss_pct"]) > 0) else None
         take_profit = float(req["take_profit_pct"]) if (req.get("take_profit_pct") is not None and float(req["take_profit_pct"]) > 0) else None
+        allow_short = bool(req["allow_short"]) if req.get("allow_short") is not None else False
 
         thresholds = normalize_thresholds(req.get("thresholds") or self.settings.thresholds)
         ded_cfg = DeductionConfig.from_request(req, presets=self.settings.tax_presets)
@@ -233,6 +234,7 @@ class SimulationMqttWorker:
             model_keys = ["all"] if m_str in ("all", "*", "compare") else [m_str]
 
         action_name = "compare" if (model_keys == ["all"] or len(model_keys) > 1) else "run"
+        xtb_only = bool(req["xtb_only"]) if req.get("xtb_only") is not None else True
         prog_cb = lambda pct, msg, partial=None: self._emit_progress(
             req_id, f"simulation/{action_name}", pct, msg, partial_simulation=partial
         )
@@ -260,9 +262,11 @@ class SimulationMqttWorker:
                 min_predicted_category=min_cat,
                 stop_loss_pct=stop_loss,
                 take_profit_pct=take_profit,
+                allow_short=allow_short,
                 thresholds=thresholds,
                 progress_callback=prog_cb,
                 step_delay_sec=live_step_delay,
+                xtb_only=xtb_only,
             )
         else:
             sim_out = self.simulator.run_simulation_for_stocks(
@@ -286,14 +290,17 @@ class SimulationMqttWorker:
                 min_predicted_category=min_cat,
                 stop_loss_pct=stop_loss,
                 take_profit_pct=take_profit,
+                allow_short=allow_short,
                 thresholds=thresholds,
                 loader=self.loader,
                 progress_callback=prog_cb,
                 step_delay_sec=live_step_delay,
+                xtb_only=xtb_only,
             )
 
         return {
             "action": action_name,
+            "xtb_only": xtb_only,
             "requested_models": model_keys,
             **sim_out,
         }

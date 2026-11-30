@@ -11,6 +11,11 @@ import yaml
 
 from src.config.settings import DEFAULT_CONFIG_PATH, Settings, load_settings, logger
 from src.data.loader import DataLoader
+from src.data.xtb_universe import (
+    enrich_company_name_from_xtb,
+    get_xtb_tradable_tickers_list,
+    load_xtb_tradable_universe,
+)
 from src.features.classification import describe_all_categories, normalize_thresholds
 from src.prediction.allocator import build_diversified_investment_plan
 from src.prediction.predictor import MultiModelComparator, StockPredictor
@@ -208,6 +213,8 @@ class ModelMqttWorker:
             )
 
         available_stocks_with_data: List[Dict[str, Any]] = []
+        xtb_stocks_count = 0
+        all_db_stocks_count = 0
         if self.raw_df_provider is None:
             try:
                 from sqlalchemy import text as sql_text
@@ -216,6 +223,7 @@ class ModelMqttWorker:
                 ldr = self.loader or DataLoader(settings=self.settings)
                 try:
                     price_tbl = ldr.schema_info["price_table"]
+                    xtb_universe = load_xtb_tradable_universe(exclude_close_only=True)
                     with ldr.db.connection() as conn:
                         s_rows = conn.execute(
                             sql_text(
@@ -229,15 +237,23 @@ class ModelMqttWorker:
                                 """
                             )
                         ).fetchall()
-                    available_stocks_with_data = [
-                        {
-                            "stock_id": int(r[0]),
-                            "ticker": str(r[1]),
-                            "name": str(r[2]),
-                            "rows": int(r[3]),
-                        }
-                        for r in s_rows
-                    ]
+                    for r in s_rows:
+                        t_str = str(r[1])
+                        xtb_meta = xtb_universe.get(t_str.upper())
+                        is_xtb = xtb_meta is not None
+                        if is_xtb:
+                            xtb_stocks_count += 1
+                        all_db_stocks_count += 1
+                        available_stocks_with_data.append(
+                            {
+                                "stock_id": int(r[0]),
+                                "ticker": t_str,
+                                "is_xtb": is_xtb,
+                                "xtb_symbol": xtb_meta.get("xtb_symbol", t_str) if xtb_meta else None,
+                                "name": enrich_company_name_from_xtb(t_str, str(r[2])),
+                                "rows": int(r[3]),
+                            }
+                        )
                 finally:
                     if own_l:
                         ldr.db.close()
@@ -250,6 +266,8 @@ class ModelMqttWorker:
             "default_horizon": self.settings.target.horizon,
             "default_horizons": self.settings.target.default_horizons,
             "allowed_horizons": self.settings.target.allowed_horizons,
+            "xtb_stocks_count": xtb_stocks_count,
+            "all_db_stocks_count": all_db_stocks_count,
             "available_stocks": available_stocks_with_data,
             "data_frame_defaults": {
                 "start_date": self.settings.data.start_date or "2019-01-01",
@@ -312,6 +330,7 @@ class ModelMqttWorker:
             model_keys = ["all"] if m_str in ("all", "*", "compare") else [m_str]
 
         action_name = "compare" if (model_keys == ["all"] or len(model_keys or []) > 1) else "predict"
+        xtb_only = bool(req["xtb_only"]) if req.get("xtb_only") is not None else True
         prog_cb = lambda pct, msg: self._emit_progress(req_id, action_name, pct, msg)
 
         if self.raw_df_provider is not None:
@@ -324,6 +343,7 @@ class ModelMqttWorker:
                 include_metrics=include_metrics,
                 fit_missing_on_the_fly=bool(req.get("fit_missing_on_the_fly", True)),
                 progress_callback=prog_cb,
+                xtb_only=xtb_only,
             )
         else:
             comparison = self.comparator.predict_and_compare_for_stocks(
@@ -336,6 +356,7 @@ class ModelMqttWorker:
                 fit_missing_on_the_fly=bool(req.get("fit_missing_on_the_fly", True)),
                 loader=self.loader,
                 progress_callback=prog_cb,
+                xtb_only=xtb_only,
             )
 
         selected_model_for_alloc = (
@@ -376,6 +397,7 @@ class ModelMqttWorker:
 
         return {
             "action": action_name,
+            "xtb_only": xtb_only,
             "requested_models": model_keys,
             **comparison,
             "investment_plan": investment_plan,

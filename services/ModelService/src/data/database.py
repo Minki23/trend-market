@@ -16,14 +16,20 @@ class DatabaseConnectionError(RuntimeError):
 class DatabaseManager:
     """Manages SQLAlchemy engine, connection pooling, schema inspection, and indexes."""
 
+    _SHARED_ENGINES: Dict[str, Engine] = {}
+    _SHARED_SCHEMA_INFOS: Dict[str, Dict[str, str]] = {}
+
     def __init__(self, config: Optional[DatabaseConfig] = None) -> None:
         self.config = config or load_settings().database
         self._engine: Optional[Engine] = None
 
     @property
     def engine(self) -> Engine:
+        url = self.config.sqlalchemy_url
         if self._engine is None:
-            self._engine = self._create_engine()
+            if url not in DatabaseManager._SHARED_ENGINES:
+                DatabaseManager._SHARED_ENGINES[url] = self._create_engine()
+            self._engine = DatabaseManager._SHARED_ENGINES[url]
         return self._engine
 
     def _create_engine(self) -> Engine:
@@ -54,6 +60,9 @@ class DatabaseManager:
 
     def resolve_schema_info(self) -> Dict[str, str]:
         """Inspect PostgreSQL schema to resolve indicator table, price table, and date column names."""
+        url = self.config.sqlalchemy_url
+        if url in DatabaseManager._SHARED_SCHEMA_INFOS:
+            return DatabaseManager._SHARED_SCHEMA_INFOS[url]
         try:
             inspector = inspect(self.engine)
             tables = set(inspector.get_table_names())
@@ -112,11 +121,32 @@ class DatabaseManager:
             logger.error(msg)
             raise DatabaseConnectionError(msg)
 
-        return {
+        info = {
             "indicator_table": indicator_table,
             "price_table": price_table,
             "price_date_col": price_date_col,
         }
+        try:
+            with self.engine.begin() as conn:
+                conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS idx_model_prices_stock_dt ON {price_table} (stock_id, {price_date_col});"
+                    )
+                )
+                conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS idx_model_prices_dt ON {price_table} ({price_date_col});"
+                    )
+                )
+                conn.execute(
+                    text(
+                        f"CREATE INDEX IF NOT EXISTS idx_model_ind_stock_dt ON {indicator_table} (stock_id, datetime);"
+                    )
+                )
+        except Exception:
+            pass
+        DatabaseManager._SHARED_SCHEMA_INFOS[url] = info
+        return info
 
     def check_and_ensure_indexes(self, create_if_missing: bool = True) -> Dict[str, List[str]]:
         """Check existing indexes on indicator and price tables and create (stock_id, datetime) indexes if missing."""
@@ -171,6 +201,5 @@ class DatabaseManager:
         return existing
 
     def close(self) -> None:
-        if self._engine is not None:
-            self._engine.dispose()
-            self._engine = None
+        # Keep shared engine pool alive across requests to avoid reconnection and schema inspection overhead
+        self._engine = None

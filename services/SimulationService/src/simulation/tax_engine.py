@@ -120,9 +120,11 @@ class TaxAndFeeLedger:
         entry_price: float,
         expected_return: float,
         round_whole_shares: bool = False,
+        direction: int = 1,
     ) -> Tuple[float, float]:
         """Estimate `(shares, expected_pre_tax_net_pnl)` at `expected_return` before executing a trade
         so trades whose expected gain cannot cover broker commissions & slippage can be filtered out.
+        Supports both LONG (`direction >= 0`) and SHORT (`direction < 0`) trades.
         """
         cap = max(0.0, float(allocated_capital))
         p_in = max(1e-8, float(entry_price))
@@ -134,8 +136,14 @@ class TaxAndFeeLedger:
         est_entry_comm = self._compute_order_commission(cap)
         est_entry_fx = cap * fx_rate
         avail = max(0.0, cap - est_entry_comm - est_entry_fx - half_fixed)
-        eff_entry_price = p_in * (1.0 + slip_rate)
-        eff_exit_price = p_out * (1.0 - slip_rate)
+        if direction >= 0:
+            eff_entry_price = p_in * (1.0 + slip_rate)
+            eff_exit_price = p_out * (1.0 - slip_rate)
+            eff_price_return = (eff_exit_price / max(1e-8, eff_entry_price)) - 1.0
+        else:
+            eff_entry_price = p_in * (1.0 - slip_rate)
+            eff_exit_price = p_out * (1.0 + slip_rate)
+            eff_price_return = (eff_entry_price / max(1e-8, eff_exit_price)) - 1.0
 
         if round_whole_shares:
             shares = float(math.floor(avail / eff_entry_price)) if eff_entry_price > 0 else 0.0
@@ -150,7 +158,7 @@ class TaxAndFeeLedger:
         entry_fx = investable_notional * fx_rate
         actual_spent = investable_notional + entry_comm + entry_fx + half_fixed
 
-        position_exit_notional = shares * eff_exit_price
+        position_exit_notional = investable_notional * (1.0 + eff_price_return)
         exit_comm = self._compute_order_commission(position_exit_notional)
         exit_fx = position_exit_notional * fx_rate
         after_fees = max(0.0, position_exit_notional - exit_comm - exit_fx - half_fixed)

@@ -26,6 +26,7 @@ from src.simulation.models_support import (
     is_classification_model,
 )
 from src.simulation.tax_engine import DeductionConfig, TaxAndFeeLedger
+from src.simulation.xtb_universe import filter_dataframe_to_xtb_universe
 
 
 def compute_capped_diversified_weights(
@@ -231,20 +232,33 @@ class MarketSimulator:
         stop_loss_pct: Optional[float],
         take_profit_pct: Optional[float],
         horizon: int,
+        direction: int = 1,
     ) -> Tuple[float, str]:
-        """Check if stop-loss or take-profit was triggered within the holding horizon."""
+        """Check if stop-loss or take-profit was triggered within the holding horizon for LONG (direction >= 0) or SHORT (direction < 0)."""
         if entry_price <= 0:
             return raw_exit_price, f"Horizon {horizon}d"
 
-        if stop_loss_pct is not None and stop_loss_pct > 0.0:
-            sl_price = entry_price * (1.0 - (float(stop_loss_pct) / 100.0))
-            if pd.notna(fwd_min_low) and float(fwd_min_low) <= sl_price:
-                return float(sl_price), f"Stop-Loss (-{float(stop_loss_pct):.1f}%)"
+        if direction >= 0:
+            if stop_loss_pct is not None and stop_loss_pct > 0.0:
+                sl_price = entry_price * (1.0 - (float(stop_loss_pct) / 100.0))
+                if pd.notna(fwd_min_low) and float(fwd_min_low) <= sl_price:
+                    return float(sl_price), f"Stop-Loss (-{float(stop_loss_pct):.1f}%)"
 
-        if take_profit_pct is not None and take_profit_pct > 0.0:
-            tp_price = entry_price * (1.0 + (float(take_profit_pct) / 100.0))
-            if pd.notna(fwd_max_high) and float(fwd_max_high) >= tp_price:
-                return float(tp_price), f"Take-Profit (+{float(take_profit_pct):.1f}%)"
+            if take_profit_pct is not None and take_profit_pct > 0.0:
+                tp_price = entry_price * (1.0 + (float(take_profit_pct) / 100.0))
+                if pd.notna(fwd_max_high) and float(fwd_max_high) >= tp_price:
+                    return float(tp_price), f"Take-Profit (+{float(take_profit_pct):.1f}%)"
+        else:
+            # SHORT position: upward price spike hits Stop-Loss; downward price drop hits Take-Profit
+            if stop_loss_pct is not None and stop_loss_pct > 0.0:
+                sl_price = entry_price * (1.0 + (float(stop_loss_pct) / 100.0))
+                if pd.notna(fwd_max_high) and float(fwd_max_high) >= sl_price:
+                    return float(sl_price), f"Short Stop-Loss (-{float(stop_loss_pct):.1f}%)"
+
+            if take_profit_pct is not None and take_profit_pct > 0.0:
+                tp_price = entry_price * (1.0 - (float(take_profit_pct) / 100.0))
+                if pd.notna(fwd_min_low) and float(fwd_min_low) <= tp_price:
+                    return float(tp_price), f"Short Take-Profit (+{float(take_profit_pct):.1f}%)"
 
         return float(raw_exit_price), f"Horizon {horizon}d"
 
@@ -267,6 +281,7 @@ class MarketSimulator:
         min_predicted_category: int = 1,
         stop_loss_pct: Optional[float] = None,
         take_profit_pct: Optional[float] = None,
+        allow_short: bool = False,
         is_buy_and_hold: bool = False,
         thresholds: Sequence[float] = DEFAULT_THRESHOLDS,
     ) -> Dict[str, Any]:
@@ -287,6 +302,9 @@ class MarketSimulator:
         )
         min_ret_decimal = float(min_predicted_return_pct) / 100.0
         eff_t = normalize_thresholds(thresholds)
+        num_cats = len(eff_t) + 1
+        max_short_cat = max(1, num_cats + 1 - int(min_predicted_category))
+        short_ret_cutoff = -abs(min_ret_decimal) if min_ret_decimal > 0.0 else -1e-6
         eff_max_alloc_pct = 100.0 if simulation_mode == "per_stock" else float(np.clip(float(max_allocation_pct), 5.0, 100.0))
 
         if rebalance_dates:
@@ -318,16 +336,38 @@ class MarketSimulator:
             score_col = "ranking_score" if "ranking_score" in day_slice.columns else "predicted_return"
 
             if is_buy_and_hold:
-                qualifying = day_slice.sort_values("stock_id", ascending=True)
+                qualifying = day_slice.sort_values("stock_id", ascending=True).copy()
+                qualifying["trade_direction"] = 1
+                qualifying["abs_conviction_score"] = 0.01
                 if simulation_mode == "portfolio":
                     qualifying = qualifying.head(max(1, int(top_k)))
             else:
-                cond = (day_slice["predicted_return"] >= min_ret_decimal) & (
+                long_cond = (day_slice["predicted_return"] >= min_ret_decimal) & (
                     day_slice["predicted_category"] >= int(min_predicted_category)
                 )
                 if "predicted_return_1d" in day_slice.columns and ranking_horizon == "combined_1d_2d":
-                    cond = cond & (day_slice["predicted_return_1d"] >= min(0.0, min_ret_decimal))
-                qualifying = day_slice[cond].sort_values(score_col, ascending=False)
+                    long_cond = long_cond & (day_slice["predicted_return_1d"] >= min(0.0, min_ret_decimal))
+
+                if allow_short:
+                    short_cond = (day_slice["predicted_return"] <= short_ret_cutoff) & (
+                        day_slice["predicted_category"] <= max_short_cat
+                    )
+                    if "predicted_return_1d" in day_slice.columns and ranking_horizon == "combined_1d_2d":
+                        short_cond = short_cond & (day_slice["predicted_return_1d"] <= max(0.0, short_ret_cutoff))
+                    short_cond = short_cond & (~long_cond)
+                    combined_cond = long_cond | short_cond
+                    qualifying = day_slice[combined_cond].copy()
+                    qualifying["trade_direction"] = np.where(long_cond[combined_cond], 1, -1)
+                    qualifying["abs_conviction_score"] = np.abs(qualifying[score_col].to_numpy(dtype=np.float64))
+                    qualifying = qualifying.sort_values("abs_conviction_score", ascending=False)
+                else:
+                    qualifying = day_slice[long_cond].copy()
+                    qualifying["trade_direction"] = 1
+                    qualifying["abs_conviction_score"] = np.maximum(
+                        qualifying[score_col].to_numpy(dtype=np.float64), 1e-5
+                    )
+                    qualifying = qualifying.sort_values(score_col, ascending=False)
+
                 if simulation_mode == "portfolio":
                     qualifying = qualifying.head(max(1, int(top_k)))
 
@@ -339,7 +379,7 @@ class MarketSimulator:
                 if is_buy_and_hold:
                     weights = np.full(n_pos, 1.0 / n_pos, dtype=np.float64)
                 else:
-                    pos_scores = qualifying[score_col].to_numpy(dtype=np.float64)
+                    pos_scores = qualifying["abs_conviction_score"].to_numpy(dtype=np.float64)
                     pos_vols = (
                         qualifying["volatility_20d"].fillna(0.02).to_numpy(dtype=np.float64)
                         if "volatility_20d" in qualifying.columns
@@ -371,6 +411,8 @@ class MarketSimulator:
                     fwd_low = float(row.get("forward_min_low", raw_exit_p))
                     fwd_high = float(row.get("forward_max_high", raw_exit_p))
                     pred_ret = float(row.get("predicted_return", 0.0))
+                    trade_dir = int(row.get("trade_direction", 1))
+                    side_str = "SHORT" if trade_dir < 0 else "LONG"
 
                     if not is_buy_and_hold and filter_unprofitable_after_fees:
                         est_shares, est_pre_tax_net = ledger.estimate_expected_pre_tax_net_pnl(
@@ -378,6 +420,7 @@ class MarketSimulator:
                             entry_price=entry_p,
                             expected_return=pred_ret,
                             round_whole_shares=round_whole_shares,
+                            direction=trade_dir,
                         )
                         if est_shares <= 0.0 or est_pre_tax_net <= 0.0:
                             continue
@@ -393,13 +436,14 @@ class MarketSimulator:
                             stop_loss_pct=stop_loss_pct,
                             take_profit_pct=take_profit_pct,
                             horizon=horizon,
+                            direction=trade_dir,
                         )
 
                     breakdown = ledger.execute_round_trip(
                         allocated_capital=alloc_net,
                         entry_price=entry_p,
                         exit_price=resolved_exit_p,
-                        direction=1,
+                        direction=trade_dir,
                         round_whole_shares=(round_whole_shares and not is_buy_and_hold),
                     )
                     if breakdown.shares <= 0.0:
@@ -422,6 +466,8 @@ class MarketSimulator:
                             "stock_id": sid,
                             "ticker": ticker_str,
                             "name": name_str,
+                            "side": side_str,
+                            "direction": trade_dir,
                             "model_key": model_key,
                             "model_name": model_name,
                             "entry_date": pd.Timestamp(step_dt).strftime("%Y-%m-%d"),
@@ -719,6 +765,7 @@ class MarketSimulator:
         min_predicted_category: int,
         stop_loss_pct: Optional[float],
         take_profit_pct: Optional[float],
+        allow_short: bool,
         ded_cfg: DeductionConfig,
         eff_t: List[float],
     ) -> Dict[str, Any]:
@@ -821,6 +868,7 @@ class MarketSimulator:
             "ranking_horizon": eff_rank_h,
             "round_whole_shares": bool(round_whole_shares),
             "filter_unprofitable_after_fees": bool(filter_unprofitable_after_fees),
+            "allow_short": bool(allow_short),
             "top_k": int(top_k),
             "initial_capital": round(float(initial_capital), 2),
             "sim_start_date": pd.Timestamp(sim_first_dt).strftime("%Y-%m-%d"),
@@ -836,6 +884,7 @@ class MarketSimulator:
                 "ranking_horizon": eff_rank_h,
                 "round_whole_shares": bool(round_whole_shares),
                 "filter_unprofitable_after_fees": bool(filter_unprofitable_after_fees),
+                "allow_short": bool(allow_short),
                 "stop_loss_pct": float(stop_loss_pct) if stop_loss_pct else None,
                 "take_profit_pct": float(take_profit_pct) if take_profit_pct else None,
             },
@@ -872,9 +921,11 @@ class MarketSimulator:
         min_predicted_category: int = 1,
         stop_loss_pct: Optional[float] = None,
         take_profit_pct: Optional[float] = None,
+        allow_short: bool = False,
         thresholds: Optional[Sequence[float]] = None,
         progress_callback: Optional[Callable[..., None]] = None,
         step_delay_sec: float = 0.0,
+        xtb_only: bool = True,
     ) -> Dict[str, Any]:
         """Run single-method or all-29-methods trading & tax simulation on `raw_df`,
         generating a point on `equity_curve` for EVERY simulated day and streaming live day-by-day
@@ -888,10 +939,13 @@ class MarketSimulator:
             eff_rank_h = "combined_1d_2d"
         eff_max_alloc = float(np.clip(float(max_allocation_pct if max_allocation_pct is not None else 25.0), 5.0, 100.0))
 
+        if xtb_only:
+            raw_df = filter_dataframe_to_xtb_universe(raw_df, exclude_close_only=True)  # type: ignore[assignment]
+        scope_label = "XTB tradable stock(s)" if xtb_only else "database stock(s)"
         _invoke_progress_cb(
             progress_callback,
             6,
-            f"Engineering features & targets (horizon={eff_h}d) across {raw_df['stock_id'].nunique() if not raw_df.empty else 0} stock(s)...",
+            f"Engineering features & targets (horizon={eff_h}d) across {raw_df['stock_id'].nunique() if not raw_df.empty else 0} {scope_label}...",
         )
 
         engineered_df, feature_cols = engineer_simulation_features(raw_df, horizon=eff_h, thresholds=eff_t)
@@ -1055,6 +1109,7 @@ class MarketSimulator:
                     min_predicted_category=min_predicted_category,
                     stop_loss_pct=stop_loss_pct,
                     take_profit_pct=take_profit_pct,
+                    allow_short=allow_short,
                     is_buy_and_hold=False,
                     thresholds=eff_t,
                 )
@@ -1110,6 +1165,7 @@ class MarketSimulator:
                     min_predicted_category=min_predicted_category,
                     stop_loss_pct=stop_loss_pct,
                     take_profit_pct=take_profit_pct,
+                    allow_short=allow_short,
                     ded_cfg=ded_cfg,
                     eff_t=eff_t,
                 )
@@ -1156,6 +1212,7 @@ class MarketSimulator:
             "ranking_horizon": eff_rank_h,
             "round_whole_shares": bool(round_whole_shares),
             "filter_unprofitable_after_fees": bool(filter_unprofitable_after_fees),
+            "allow_short": bool(allow_short),
             "top_k": int(top_k),
             "initial_capital": round(float(initial_capital), 2),
             "sim_start_date": pd.Timestamp(sim_first_dt).strftime("%Y-%m-%d"),
@@ -1170,6 +1227,7 @@ class MarketSimulator:
                 "ranking_horizon": eff_rank_h,
                 "round_whole_shares": bool(round_whole_shares),
                 "filter_unprofitable_after_fees": bool(filter_unprofitable_after_fees),
+                "allow_short": bool(allow_short),
                 "stop_loss_pct": float(stop_loss_pct) if stop_loss_pct else None,
                 "take_profit_pct": float(take_profit_pct) if take_profit_pct else None,
             },
@@ -1207,23 +1265,27 @@ class MarketSimulator:
         min_predicted_category: int = 1,
         stop_loss_pct: Optional[float] = None,
         take_profit_pct: Optional[float] = None,
+        allow_short: bool = False,
         thresholds: Optional[Sequence[float]] = None,
         loader: Optional[SimulationDataLoader] = None,
         progress_callback: Optional[Callable[..., None]] = None,
         step_delay_sec: float = 0.0,
+        xtb_only: bool = True,
     ) -> Dict[str, Any]:
         own_loader = loader is None
         data_loader = loader or SimulationDataLoader(settings=self.settings)
         try:
+            scope_desc = "XTB tradable stocks" if xtb_only else "ALL database stocks"
             _invoke_progress_cb(
                 progress_callback,
                 3,
-                f"Loading historical prices & indicators from PostgreSQL for {'ALL valid stocks' if not stock_ids else f'stock_ids={stock_ids}'}...",
+                f"Loading historical prices & indicators from PostgreSQL for {scope_desc if not stock_ids else f'stock_ids={stock_ids}'}...",
             )
             raw_df = data_loader.load_simulation_history(
                 stock_ids=stock_ids,
                 max_stocks=max_stocks,
-                lookback_days=max(420, int(simulation_days) * 3),
+                lookback_days=max(260, int(simulation_days) * 2 + 90),
+                xtb_only=xtb_only,
             )
             if raw_df.empty:
                 raise ValueError("No valid historical stock price data found in PostgreSQL for simulation.")
@@ -1248,9 +1310,11 @@ class MarketSimulator:
                 min_predicted_category=min_predicted_category,
                 stop_loss_pct=stop_loss_pct,
                 take_profit_pct=take_profit_pct,
+                allow_short=allow_short,
                 thresholds=thresholds,
                 progress_callback=progress_callback,
                 step_delay_sec=step_delay_sec,
+                xtb_only=xtb_only,
             )
         finally:
             if own_loader:

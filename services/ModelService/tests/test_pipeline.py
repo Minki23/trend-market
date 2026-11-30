@@ -495,3 +495,184 @@ def test_diversified_investment_allocator_caps_and_fee_filter() -> None:
         assert isinstance(alloc["shares"], int)
         assert alloc["expected_net_profit"] > 0.0
     assert plan["unallocated_cash"] >= 5000.0
+
+
+def test_xtb_tradable_universe_filtering_and_enrichment() -> None:
+    """Verify that XTB cash stocks mapping filters out non-XTB stocks and closeOnly=True instruments,
+    and enriches missing company names from xtb_cash_stocks.json.
+    """
+    from src.data.xtb_universe import (
+        enrich_company_name_from_xtb,
+        filter_dataframe_to_xtb_universe,
+        load_xtb_tradable_universe,
+    )
+
+    universe = load_xtb_tradable_universe(exclude_close_only=True)
+    assert len(universe) > 5000
+    assert "AAPL" in universe
+    assert "MAIR" in universe
+    assert "11B.WA" in universe
+    # 01C.PL has closeOnly=True in xtb_cash_stocks.json so it must be excluded when exclude_close_only=True
+    assert "01C.WA" not in universe
+
+    assert enrich_company_name_from_xtb("MAIR", "\\N") == "Madison Air Solutions Corp - class A"
+    assert enrich_company_name_from_xtb("AAPL", "AAPL") == "Apple Inc"
+
+    raw_df = _make_synthetic_stock_df(n_days=60, stocks=(101, 202))
+    raw_df["ticker"] = np.where(raw_df["stock_id"] == 101, "AAPL", "NOT_ON_XTB_TICKER")
+    raw_df["name"] = "\\N"
+
+    filtered = filter_dataframe_to_xtb_universe(raw_df)
+    assert set(filtered["ticker"].unique()) == {"AAPL"}
+    assert set(filtered["name"].unique()) == {"Apple Inc"}
+
+
+def test_allocator_modes_redistribution_and_horizon_signals() -> None:
+    """Test equal, weighted, and inverse_volatility modes, weight redistribution when one stock hits max_allocation_pct,
+    1d vs 2d vs combined_1d_2d horizon ranking, fractional vs whole shares, and empty candidate edge cases.
+    """
+    # 1. Weight redistribution: 4 stocks with scores [10.0, 1.0, 1.0, 1.0] and max_allocation_pct=35%
+    # Uncapped weights would be [0.769, 0.077, 0.077, 0.077]; capped at 35% redistributes remaining 65% across the other 3 (~21.67% each)
+    w_redist = compute_capped_diversified_weights(
+        [10.0, 1.0, 1.0, 1.0],
+        [0.02, 0.02, 0.02, 0.02],
+        allocation_mode="weighted",
+        max_allocation_pct=35.0,
+    )
+    assert np.isclose(w_redist[0], 0.35)
+    assert np.allclose(w_redist[1:], (1.0 - 0.35) / 3.0, atol=1e-5)
+    assert np.isclose(np.sum(w_redist), 1.0)
+
+    # 2. Equal mode with 2 stocks and 20% cap -> each gets 20% (total 40%, 60% cash reserve)
+    w_eq = compute_capped_diversified_weights([0.05, 0.02], [0.01, 0.05], allocation_mode="equal", max_allocation_pct=20.0)
+    assert np.allclose(w_eq, [0.20, 0.20])
+
+    # 3. Inverse volatility mode: identical scores [0.03, 0.03] but stock 0 has half the volatility of stock 1 -> stock 0 gets 2x weight
+    w_iv = compute_capped_diversified_weights(
+        [0.03, 0.03],
+        [0.01, 0.02],
+        allocation_mode="inverse_volatility",
+        max_allocation_pct=80.0,
+    )
+    assert np.isclose(w_iv[0], 2.0 * w_iv[1], rtol=1e-4)
+    assert np.isclose(np.sum(w_iv), 1.0)
+
+    # 4. Empty candidate list
+    w_empty = compute_capped_diversified_weights([], [], allocation_mode="weighted", max_allocation_pct=25.0)
+    assert len(w_empty) == 0
+
+    stocks = [
+        {
+            "stock_id": 10,
+            "ticker": "AAPL",
+            "name": "Apple Inc",
+            "close": 200.0,
+            "datetime": "2026-11-28",
+            "volatility_20d": 0.012,
+            "horizons": {
+                "1d": {
+                    "consensus": {"mean_predicted_return": 0.025, "mean_predicted_price": 205.0, "category_from_mean_return": 4},
+                    "predictions_by_method": [
+                        {"model_key": "xgboost", "model_name": "XGBoost", "predicted_return": 0.030, "predicted_price": 206.0, "predicted_category": 4, "category_label": "4"}
+                    ],
+                },
+                "2d": {
+                    "consensus": {"mean_predicted_return": 0.040, "mean_predicted_price": 208.0, "category_from_mean_return": 4},
+                    "predictions_by_method": [
+                        {"model_key": "xgboost", "model_name": "XGBoost", "predicted_return": 0.045, "predicted_price": 209.0, "predicted_category": 4, "category_label": "4"}
+                    ],
+                },
+            },
+        },
+        {
+            "stock_id": 20,
+            "ticker": "BAD1D",
+            "name": "Bad 1D Dropper",
+            "close": 100.0,
+            "datetime": "2026-11-28",
+            "volatility_20d": 0.025,
+            "horizons": {
+                "1d": {"consensus": {"mean_predicted_return": -0.025, "mean_predicted_price": 97.5, "category_from_mean_return": 2}},
+                "2d": {"consensus": {"mean_predicted_return": 0.022, "mean_predicted_price": 102.2, "category_from_mean_return": 4}},
+            },
+        },
+    ]
+
+    # In combined_1d_2d mode, BAD1D is rejected because its 1d return is -2.5% (< -0.2%)
+    plan_combined = build_diversified_investment_plan(
+        stocks_payload=stocks,
+        budget=10000.0,
+        top_k=5,
+        max_allocation_pct=30.0,
+        allocation_mode="inverse_volatility",
+        ranking_horizon="combined_1d_2d",
+        selected_model="xgboost",
+        min_predicted_return_pct=1.0,
+        min_predicted_category=3,
+        round_whole_shares=False,
+        preset="ike_ikze_tax_free",
+    )
+    assert plan_combined["positions_count"] == 1
+    assert plan_combined["allocations"][0]["ticker"] == "AAPL"
+    assert plan_combined["allocations"][0]["estimated_tax"] == 0.0  # IKE/IKZE is 0% tax
+    assert plan_combined["allocations"][0]["predicted_return_2d"] == 0.045  # Used selected_model='xgboost'
+
+    # In 2d-only mode, BAD1D qualifies because 2d return is +2.2% (Cat 4)
+    plan_2d = build_diversified_investment_plan(
+        stocks_payload=stocks,
+        budget=10000.0,
+        top_k=5,
+        max_allocation_pct=30.0,
+        allocation_mode="equal",
+        ranking_horizon="2d",
+        min_predicted_return_pct=1.0,
+        min_predicted_category=3,
+        round_whole_shares=True,
+        preset="zero_friction",
+    )
+    assert plan_2d["positions_count"] == 2
+    assert plan_2d["total_estimated_fees"] == 0.0
+
+    # When threshold is impossibly high (50%), 0 stocks qualify and 100% stays in unallocated_cash
+    plan_none = build_diversified_investment_plan(
+        stocks_payload=stocks,
+        budget=15000.0,
+        min_predicted_return_pct=50.0,
+    )
+    assert plan_none["positions_count"] == 0
+    assert plan_none["unallocated_cash"] == 15000.0
+    assert plan_none["total_allocated_capital"] == 0.0
+
+
+def test_xtb_symbol_mapping_across_all_exchanges_and_selective_indicators() -> None:
+    """Verify exchange suffix translation for all 16 XTB markets and selective indicator calculation."""
+    from src.data.loader import _fill_missing_indicators_selectively
+    from src.data.xtb_universe import map_xtb_symbol_to_db_tickers
+
+    assert "AAPL" in map_xtb_symbol_to_db_tickers("AAPL.US")
+    assert "BRK-B" in map_xtb_symbol_to_db_tickers("BRK_B.US")
+    assert "CDR.WA" in map_xtb_symbol_to_db_tickers("CDR.PL")
+    assert "12DA.DE" in map_xtb_symbol_to_db_tickers("12DA.DE")
+    assert "AZN.L" in map_xtb_symbol_to_db_tickers("AZN.UK")
+    assert "AIR.PA" in map_xtb_symbol_to_db_tickers("AIR.FR")
+    assert "ASML.AS" in map_xtb_symbol_to_db_tickers("ASML.NL")
+    assert "SAN.MC" in map_xtb_symbol_to_db_tickers("SAN.ES")
+    assert "ISP.MI" in map_xtb_symbol_to_db_tickers("ISP.IT")
+    assert "VOLV-B.ST" in map_xtb_symbol_to_db_tickers("VOLV_B.SE")
+    assert "NESN.SW" in map_xtb_symbol_to_db_tickers("NESN.CH")
+    assert "EQNR.OL" in map_xtb_symbol_to_db_tickers("EQNR.NO")
+    assert "NOVO-B.CO" in map_xtb_symbol_to_db_tickers("NOVO_B.DK")
+    assert "NOKIA.HE" in map_xtb_symbol_to_db_tickers("NOKIA.FI")
+    assert "ABI.BR" in map_xtb_symbol_to_db_tickers("ABI.BE")
+    assert "EDP.LS" in map_xtb_symbol_to_db_tickers("EDP.PT")
+    assert "CEZ.PR" in map_xtb_symbol_to_db_tickers("CEZ.CZ")
+
+    # Selective indicator calculation: stock 101 has custom indicators (rsi=77.7), stock 202 has NaN indicators
+    df = _make_synthetic_stock_df(n_days=40, stocks=(101, 202))
+    df.loc[df["stock_id"] == 101, "rsi"] = 77.7
+    df.loc[df["stock_id"] == 202, "rsi"] = np.nan
+
+    filled = _fill_missing_indicators_selectively(df)
+    # Stock 101 must keep its exact DB value 77.7 without being overwritten, while Stock 202 gets computed RSI
+    assert (filled.loc[filled["stock_id"] == 101, "rsi"] == 77.7).all()
+    assert filled.loc[filled["stock_id"] == 202, "rsi"].notna().all()

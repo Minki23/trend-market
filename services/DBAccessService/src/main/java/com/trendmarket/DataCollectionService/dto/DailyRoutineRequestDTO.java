@@ -41,6 +41,9 @@ public class DailyRoutineRequestDTO {
     @JsonProperty("max_stocks")
     private Integer maxStocks;
 
+    @JsonProperty("xtb_only")
+    private Boolean xtbOnly;
+
     private String model;
 
     private List<String> models;

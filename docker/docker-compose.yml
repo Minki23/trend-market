@@ -120,6 +120,7 @@ services:
     volumes:
       - ../services/ModelService/models:/app/models
       - ../services/ModelService/experiments:/app/experiments
+      - ../test/xtb_cash_stocks.json:/app/data/xtb_cash_stocks.json:ro
     networks:
       - stock-network
   simulation-service:
@@ -141,6 +142,7 @@ services:
       MQTT_PORT: 1883
     volumes:
       - ../services/ModelService/models:/app/models:ro
+      - ../test/xtb_cash_stocks.json:/app/data/xtb_cash_stocks.json:ro
     networks:
       - stock-network
   frontend:

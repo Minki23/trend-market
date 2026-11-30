@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from typing import Any, Dict, Generator, List, Optional, Sequence
+from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
 import warnings
 
 import numpy as np
@@ -44,6 +44,11 @@ from src.config.settings import (
     load_settings,
     logger,
     normalize_thresholds,
+)
+from src.simulation.xtb_universe import (
+    enrich_company_name_from_xtb,
+    get_xtb_tradable_tickers_list,
+    load_xtb_tradable_universe,
 )
 
 warnings.filterwarnings("ignore", category=InconsistentVersionWarning)
@@ -547,7 +552,13 @@ def engineer_simulation_features(
 
 
 class SimulationDataLoader:
-    """Connects to PostgreSQL and loads historical OHLCV + indicators for simulation backtests."""
+    """Connects to PostgreSQL and loads historical OHLCV + indicators for simulation backtests,
+    using direct B-tree index joins and an in-memory freshness-checked DataFrame cache.
+    """
+
+    _SHARED_ENGINE: Optional[Engine] = None
+    _SHARED_SCHEMA_INFO: Optional[Dict[str, str]] = None
+    _HISTORY_CACHE: Dict[Tuple[Any, ...], Tuple[Tuple[Any, ...], pd.DataFrame]] = {}
 
     def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings or load_settings()
@@ -556,14 +567,14 @@ class SimulationDataLoader:
 
     @property
     def engine(self) -> Engine:
-        if self._engine is None:
-            self._engine = create_engine(
+        if SimulationDataLoader._SHARED_ENGINE is None:
+            SimulationDataLoader._SHARED_ENGINE = create_engine(
                 self.settings.database.sqlalchemy_url,
-                pool_size=self.settings.database.pool_size,
-                max_overflow=self.settings.database.max_overflow,
+                pool_size=max(5, self.settings.database.pool_size),
+                max_overflow=max(10, self.settings.database.max_overflow),
                 pool_pre_ping=True,
             )
-        return self._engine
+        return SimulationDataLoader._SHARED_ENGINE
 
     @contextmanager
     def connection(self) -> Generator[Connection, None, None]:
@@ -572,23 +583,54 @@ class SimulationDataLoader:
 
     @property
     def schema_info(self) -> Dict[str, str]:
-        if self._schema_info is None:
+        if SimulationDataLoader._SHARED_SCHEMA_INFO is None:
             inspector = inspect(self.engine)
             tables = set(inspector.get_table_names())
             ind_table = "technical_indicators" if "technical_indicators" in tables else "indicators"
             price_table = "stock_prices" if "stock_prices" in tables else "stock_price"
             price_cols = {c["name"] for c in inspector.get_columns(price_table)}
             price_date_col = "date_time" if "date_time" in price_cols else "datetime"
-            self._schema_info = {
+            try:
+                with self.engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            f"CREATE INDEX IF NOT EXISTS idx_sim_prices_stock_dt ON {price_table} (stock_id, {price_date_col});"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            f"CREATE INDEX IF NOT EXISTS idx_sim_prices_dt ON {price_table} ({price_date_col});"
+                        )
+                    )
+                    conn.execute(
+                        text(
+                            f"CREATE INDEX IF NOT EXISTS idx_sim_ind_stock_dt ON {ind_table} (stock_id, datetime);"
+                        )
+                    )
+            except Exception:
+                pass
+            SimulationDataLoader._SHARED_SCHEMA_INFO = {
                 "indicator_table": ind_table,
                 "price_table": price_table,
                 "price_date_col": price_date_col,
             }
-        return self._schema_info
+        return SimulationDataLoader._SHARED_SCHEMA_INFO
 
-    def get_available_stocks(self, min_rows: int = 45, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    def get_available_stocks(
+        self,
+        min_rows: int = 45,
+        limit: Optional[int] = None,
+        xtb_only: bool = True,
+    ) -> List[Dict[str, Any]]:
         price_tbl = self.schema_info["price_table"]
         limit_sql = f"LIMIT {int(limit)}" if (limit is not None and int(limit) > 0) else ""
+        xtb_tickers = get_xtb_tradable_tickers_list(exclude_close_only=True) if xtb_only else []
+        xtb_universe = load_xtb_tradable_universe(exclude_close_only=True) if xtb_only else {}
+        where_sql = "WHERE UPPER(s.ticker) = ANY(:xtb_tickers)" if xtb_tickers else ""
+        params: Dict[str, Any] = {"min_rows": int(min_rows)}
+        if xtb_tickers:
+            params["xtb_tickers"] = xtb_tickers
+
         with self.connection() as conn:
             rows = conn.execute(
                 text(
@@ -596,19 +638,25 @@ class SimulationDataLoader:
                     SELECT s.stock_id, s.ticker, COALESCE(s.short_name, s.long_name, s.ticker) AS name, COUNT(*) AS rows_cnt
                     FROM {price_tbl} p
                     JOIN stocks s ON s.stock_id = p.stock_id
+                    {where_sql}
                     GROUP BY s.stock_id, s.ticker, s.short_name, s.long_name
                     HAVING COUNT(*) >= :min_rows
                     ORDER BY s.ticker ASC
                     {limit_sql}
                     """
                 ),
-                {"min_rows": int(min_rows)},
+                params,
             ).fetchall()
+
+        if not rows and xtb_only and xtb_tickers:
+            return self.get_available_stocks(min_rows=min_rows, limit=limit, xtb_only=False)
+
         return [
             {
                 "stock_id": int(r[0]),
                 "ticker": str(r[1]),
-                "name": str(r[2]),
+                "xtb_symbol": (xtb_universe.get(str(r[1]).upper()) or {}).get("xtb_symbol", str(r[1])),
+                "name": enrich_company_name_from_xtb(str(r[1]), str(r[2])),
                 "rows": int(r[3]),
             }
             for r in rows
@@ -618,14 +666,15 @@ class SimulationDataLoader:
         self,
         stock_ids: Optional[Sequence[int]] = None,
         max_stocks: Optional[int] = None,
-        lookback_days: int = 540,
+        lookback_days: int = 320,
+        xtb_only: bool = True,
     ) -> pd.DataFrame:
         price_tbl = self.schema_info["price_table"]
         ind_tbl = self.schema_info["indicator_table"]
         dt_col = self.schema_info["price_date_col"]
 
         if not stock_ids:
-            avail = self.get_available_stocks(min_rows=45, limit=max_stocks)
+            avail = self.get_available_stocks(min_rows=45, limit=max_stocks, xtb_only=xtb_only)
             target_ids = [s["stock_id"] for s in avail]
         else:
             target_ids = [int(x) for x in stock_ids]
@@ -633,29 +682,39 @@ class SimulationDataLoader:
         if not target_ids:
             return pd.DataFrame()
 
+        eff_lookback = max(int(lookback_days), 180)
+        cache_key = (tuple(sorted(target_ids)), eff_lookback, bool(xtb_only))
+
         with self.connection() as conn:
-            max_row = conn.execute(
-                text(f"SELECT MAX({dt_col}) FROM {price_tbl} WHERE stock_id = ANY(:sids)"),
+            state_row = conn.execute(
+                text(
+                    f"""
+                    SELECT
+                        (SELECT MAX({dt_col}) FROM {price_tbl} WHERE stock_id = ANY(:sids)) AS max_p_dt,
+                        (SELECT MAX(datetime) FROM {ind_tbl} WHERE stock_id = ANY(:sids)) AS max_i_dt
+                    """
+                ),
                 {"sids": target_ids},
             ).fetchone()
-            meta_rows = conn.execute(
-                text("SELECT stock_id, ticker, COALESCE(short_name, long_name, ticker) AS name FROM stocks WHERE stock_id = ANY(:sids)"),
-                {"sids": target_ids},
-            ).fetchall()
 
-        if not max_row or max_row[0] is None:
+        if not state_row or state_row[0] is None:
             return pd.DataFrame()
 
-        ticker_map = {int(r[0]): str(r[1]) for r in meta_rows}
-        name_map = {int(r[0]): str(r[2]) for r in meta_rows}
+        db_version_token = (str(state_row[0]), str(state_row[1]))
+        cached_entry = SimulationDataLoader._HISTORY_CACHE.get(cache_key)
+        if cached_entry is not None and cached_entry[0] == db_version_token:
+            return cached_entry[1].copy()
 
-        max_dt = pd.Timestamp(max_row[0])
-        cutoff_dt = (max_dt - pd.Timedelta(days=max(lookback_days, 240))).strftime("%Y-%m-%d")
+        max_dt = pd.Timestamp(state_row[0])
+        cutoff_dt = (max_dt - pd.Timedelta(days=eff_lookback)).strftime("%Y-%m-%d")
 
+        # Single indexed query joining stocks + stock_prices + technical_indicators on direct (stock_id, datetime) B-tree index
         sql = text(
             f"""
             SELECT
                 p.stock_id,
+                s.ticker,
+                COALESCE(s.short_name, s.long_name, s.ticker) AS name,
                 p.{dt_col} AS datetime,
                 p.open,
                 p.high,
@@ -677,9 +736,10 @@ class SimulationDataLoader:
                 i.sma_20,
                 COALESCE(i.two_crows, FALSE) AS two_crows
             FROM {price_tbl} p
+            JOIN stocks s ON s.stock_id = p.stock_id
             LEFT JOIN {ind_tbl} i
                 ON i.stock_id = p.stock_id
-                AND CAST(i.datetime AS DATE) = CAST(p.{dt_col} AS DATE)
+                AND i.datetime = p.{dt_col}
             WHERE p.stock_id = ANY(:sids)
               AND p.{dt_col} >= :start_date
             ORDER BY p.stock_id ASC, p.{dt_col} ASC
@@ -690,13 +750,31 @@ class SimulationDataLoader:
 
         if not df.empty:
             df["datetime"] = pd.to_datetime(df["datetime"])
-            df["ticker"] = df["stock_id"].map(lambda s: ticker_map.get(int(s), f"ID#{int(s)}"))
-            df["name"] = df["stock_id"].map(lambda s: name_map.get(int(s), f"ID#{int(s)}"))
-            if df["rsi"].isna().any() or df["macd"].isna().any():
-                df = compute_indicators_from_ohlcv(df)
-        return df
+            if "ticker" in df.columns and "name" in df.columns:
+                unique_pairs = df[["ticker", "name"]].drop_duplicates()
+                enriched_map = {
+                    str(r["ticker"]): enrich_company_name_from_xtb(str(r["ticker"]), str(r["name"]))
+                    for r in unique_pairs.to_dict(orient="records")
+                }
+                df["name"] = df["ticker"].map(lambda t: enriched_map.get(str(t), str(t)))
+            # Only compute fallback OHLCV indicators for the subset of stocks that actually have missing indicator values
+            na_mask = df["rsi"].isna() | df["macd"].isna() | df["sma_20"].isna()
+            if na_mask.any():
+                missing_sids = df.loc[na_mask, "stock_id"].unique()
+                if len(missing_sids) == df["stock_id"].nunique():
+                    df = compute_indicators_from_ohlcv(df)
+                else:
+                    sub_mask = df["stock_id"].isin(missing_sids)
+                    fixed_sub = compute_indicators_from_ohlcv(df.loc[sub_mask].copy())
+                    df = pd.concat([df.loc[~sub_mask], fixed_sub], ignore_index=True).sort_values(
+                        ["stock_id", "datetime"], ascending=[True, True]
+                    ).reset_index(drop=True)
+
+            if len(SimulationDataLoader._HISTORY_CACHE) >= 8:
+                SimulationDataLoader._HISTORY_CACHE.clear()
+            SimulationDataLoader._HISTORY_CACHE[cache_key] = (db_version_token, df)
+        return df.copy()
 
     def close(self) -> None:
-        if self._engine is not None:
-            self._engine.dispose()
-            self._engine = None
+        # Keep shared connection pool alive across requests for fast connection reuse
+        pass
